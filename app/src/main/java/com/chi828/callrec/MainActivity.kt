@@ -1,0 +1,535 @@
+package com.chi828.callrec
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : Activity() {
+
+    private lateinit var root: LinearLayout
+    private lateinit var statusCard: LinearLayout
+    private lateinit var statusTitle: TextView
+    private lateinit var statusSub: TextView
+    private lateinit var statsText: TextView
+    private lateinit var recBtn: Button
+    private lateinit var logBtn: Button
+    private lateinit var updateBtn: Button
+    private lateinit var setupHeader: TextView
+    private lateinit var setupBody: LinearLayout
+    private var setupExpanded: Boolean? = null
+
+    private val checks = mutableListOf<() -> Boolean>()
+    private val refreshers = mutableListOf<() -> Unit>()
+    private val h = Handler(Looper.getMainLooper())
+
+    private var latest: Updater.Release? = null
+    private var downloadId = -1L
+    private var checking = false
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            updateLive()
+            h.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        title = getString(R.string.app_name)
+        val sv = ScrollView(this)
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(32))
+        }
+        sv.addView(root)
+        setContentView(sv)
+        build()
+        askPermissions()
+        checkUpdate(silent = true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshAll()
+        h.post(ticker)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        h.removeCallbacks(ticker)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refreshAll()
+    }
+
+    private fun refreshAll() {
+        refreshers.forEach { it() }
+        updateSetupHeader()
+        updateStats()
+        updateLive()
+    }
+
+    // ───────────── 畫面 ─────────────
+
+    private fun build() {
+        // 狀態卡
+        statusCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setOnClickListener {
+                if (RecorderAccessibilityService.instance == null) open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        statusTitle = TextView(this).apply {
+            textSize = 22f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        }
+        statusSub = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setPadding(0, dp(2), 0, 0)
+        }
+        statsText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            alpha = 0.9f
+            setPadding(0, dp(10), 0, 0)
+        }
+        statusCard.addView(statusTitle)
+        statusCard.addView(statusSub)
+        statusCard.addView(statsText)
+        root.addView(statusCard)
+
+        // 快捷按鈕
+        val quick = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        }
+        recBtn = Ui.button(this, "🎧 錄音清單", Ui.GREEN) {
+            startActivity(Intent(this, RecordingsActivity::class.java))
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(4) } }
+        logBtn = Ui.button(this, "📋 運作紀錄", Ui.BLUE) {
+            startActivity(Intent(this, LogActivity::class.java))
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginStart = dp(4) } }
+        quick.addView(recBtn)
+        quick.addView(logBtn)
+        root.addView(quick)
+
+        // 必要設定（全部完成時自動收起）
+        val setupCard = Ui.card(this)
+        setupHeader = Ui.title(this, "").apply {
+            setOnClickListener {
+                setupExpanded = setupBody.visibility != View.VISIBLE
+                updateSetupHeader()
+            }
+        }
+        setupBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        setupCard.addView(setupHeader)
+        setupCard.addView(setupBody)
+        root.addView(setupCard)
+
+        statusRow(setupBody, "麥克風權限", { granted(Manifest.permission.RECORD_AUDIO) }, "授權") { askPermissions(true) }
+        statusRow(setupBody, "通知權限", { granted(Manifest.permission.POST_NOTIFICATIONS) }, "授權") { askPermissions(true) }
+        accessibilityRow(setupBody)
+        statusRow(setupBody, "通知存取（抓 LINE 來電名稱）", { notifListenerOn() }, "開啟") {
+            open(
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                    Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                    ComponentName(this, LineNotificationListener::class.java).flattenToString()
+                ),
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            )
+        }
+        statusRow(setupBody, "電池不最佳化", { batteryOk() }, "設定") {
+            open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        }
+        manualRow(setupBody, "小米自啟動（請手動確認）", "前往") {
+            open(
+                Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
+                appDetails()
+            )
+        }
+        manualRow(setupBody, "省電策略改「無限制」", "前往") { open(appDetails()) }
+        setupBody.addView(Ui.note(this,
+            "• 無障礙服務是灰色不能開：應用程式資訊 →「⋮」→「允許受限設定」\n" +
+                "• 多工畫面把本 App 卡片往下拉鎖定，比較不會被清掉\n" +
+                "• 有裝 Cube ACR 的話，先關掉它的無障礙服務"))
+
+        // 錄音設定
+        val setCard = Ui.card(this)
+        setCard.addView(Ui.title(this, "⚙️ 錄音設定"))
+        root.addView(setCard)
+        switchRow(setCard, "自動錄 LINE 通話", Prefs.enabled(this)) { Prefs.setEnabled(this, it); updateLive() }
+        spinnerRow(setCard, "音源", Prefs.SOURCES.map { it.second },
+            Prefs.SOURCES.indexOfFirst { it.first == Prefs.source(this) }.coerceAtLeast(0)) {
+            Prefs.setSource(this, Prefs.SOURCES[it].first)
+        }
+        switchRow(setCard, "錄不到聲音時自動換音源", Prefs.autoFallback(this)) { Prefs.setAutoFallback(this, it) }
+        spinnerRow(setCard, "接通後延遲開始", Prefs.DELAYS.map { if (it == 0) "立即" else "${it / 1000.0} 秒" },
+            Prefs.DELAYS.indexOf(Prefs.startDelayMs(this)).coerceAtLeast(0)) {
+            Prefs.setStartDelayMs(this, Prefs.DELAYS[it])
+        }
+        switchRow(setCard, "也錄其他通話軟體（WhatsApp、Messenger、Telegram…）", Prefs.allVoip(this)) { Prefs.setAllVoip(this, it) }
+        switchRow(setCard, "錄音時畫面右上角顯示紅點", Prefs.overlay(this)) { Prefs.setOverlay(this, it) }
+        switchRow(setCard, "錄音時顯示通知", Prefs.notify(this)) { Prefs.setNotify(this, it) }
+
+        // 麥克風測試
+        val testCard = Ui.card(this)
+        testCard.addView(Ui.title(this, "🎤 麥克風測試"))
+        val testOut = Ui.note(this, "用目前選的音源錄 5 秒，看有沒有收到聲音")
+        val testBtn = Ui.button(this, "開始試錄 5 秒", Ui.GRAY) {}
+        testBtn.setOnClickListener { testRecord(testBtn, testOut) }
+        testCard.addView(testBtn)
+        testCard.addView(testOut)
+        root.addView(testCard)
+
+        // 關於與更新
+        val aboutCard = Ui.card(this)
+        aboutCard.addView(Ui.title(this, "ℹ️ 版本 v${BuildConfig.VERSION_NAME}"))
+        updateBtn = Ui.button(this, "🔄 檢查更新", Ui.GRAY) { onUpdateClick() }
+        aboutCard.addView(updateBtn)
+        aboutCard.addView(Ui.note(this, "錄音檔位置：內部儲存空間 / ${Storage.REL.trimEnd('/')}"))
+        root.addView(aboutCard)
+    }
+
+    private fun updateLive() {
+        val title: String
+        val sub: String
+        val color: Int
+        when {
+            !Prefs.enabled(this) -> {
+                title = "⏸ 已暫停"; sub = "自動錄音已關閉，可在下方設定打開"; color = Ui.GRAY
+            }
+            RecorderAccessibilityService.instance == null -> {
+                title = "❌ 錄音服務沒有執行"; sub = "點這裡開啟無障礙服務"; color = Ui.RED
+            }
+            RecorderAccessibilityService.isRecording -> {
+                title = "🔴 正在錄音  ${fmtDur(RecorderAccessibilityService.elapsedMs)}"
+                sub = RecorderAccessibilityService.currentWho ?: ""; color = Ui.RED
+            }
+            else -> {
+                title = "🟢 待命中"; sub = if (Prefs.allVoip(this)) "LINE 和其他通話軟體通話時會自動錄音" else "LINE 通話時會自動錄音"; color = Ui.GREEN
+            }
+        }
+        statusTitle.text = title
+        statusSub.text = sub
+        statusCard.background = Ui.rounded(this, color, 18)
+    }
+
+    private fun updateStats() {
+        val ctx = applicationContext
+        Thread {
+            val list = Storage.list(ctx)
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }
+            val startOfDay = cal.timeInMillis / 1000
+            val today = list.count { it.dateSec >= startOfDay }
+            val last = list.firstOrNull()
+            val problems = RecLog.todayProblems(ctx)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val lastText = if (last != null)
+                    " · 最後一通 " + SimpleDateFormat("M/d HH:mm", Locale.TAIWAN).format(Date(last.dateSec * 1000)) else ""
+                statsText.text = "今天錄了 $today 通$lastText"
+                recBtn.text = "🎧 錄音清單（${list.size}）"
+                logBtn.text = if (problems > 0) "📋 運作紀錄（⚠$problems）" else "📋 運作紀錄"
+                Ui.tint(logBtn, if (problems > 0) Ui.ORANGE else Ui.BLUE)
+            }
+        }.start()
+    }
+
+    private fun updateSetupHeader() {
+        val ok = checks.count { it() }
+        val total = checks.size
+        val allOk = ok == total
+        val expanded = setupExpanded ?: !allOk
+        setupBody.visibility = if (expanded) View.VISIBLE else View.GONE
+        val head = if (allOk) "✅ 必要設定全部完成" else "⚠️ 必要設定 $ok/$total 完成"
+        setupHeader.text = head + (if (expanded) "   ▲" else "   ▼")
+        setupHeader.setTextColor(if (allOk) Ui.GREEN else Ui.ORANGE)
+    }
+
+    private fun accessibilityRow(parent: LinearLayout) {
+        val row = rowLayout()
+        val tv = TextView(this).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+        val btn = Ui.button(this, "前往", Ui.GREEN) { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        row.addView(tv); row.addView(btn); parent.addView(row)
+        checks += { accessibilityOn() && RecorderAccessibilityService.instance != null }
+        refreshers += {
+            val on = accessibilityOn()
+            val running = RecorderAccessibilityService.instance != null
+            tv.text = when {
+                on && running -> "✅ 無障礙服務"
+                on -> "⚠️ 無障礙服務已開但沒執行，請關掉再開"
+                else -> "❌ 無障礙服務（找「${getString(R.string.app_name)}」）"
+            }
+            btn.visibility = if (on && running) View.GONE else View.VISIBLE
+        }
+    }
+
+    // ───────────── 更新 ─────────────
+
+    private fun onUpdateClick() {
+        val rel = latest
+        when {
+            downloadId >= 0 -> Toast.makeText(this, "下載中，請稍候", Toast.LENGTH_SHORT).show()
+            rel != null && Updater.isNewer(rel.version, BuildConfig.VERSION_NAME) -> confirmUpdate(rel)
+            else -> checkUpdate(silent = false)
+        }
+    }
+
+    private fun checkUpdate(silent: Boolean) {
+        if (checking) return
+        checking = true
+        if (!silent) updateBtn.text = "檢查中…"
+        Thread {
+            val result = try { Result.success(Updater.fetchLatest()) } catch (e: Exception) { Result.failure(e) }
+            runOnUiThread {
+                checking = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val rel = result.getOrNull()
+                if (rel != null && Updater.isNewer(rel.version, BuildConfig.VERSION_NAME)) {
+                    latest = rel
+                    updateBtn.text = "⬆️ 有新版 v${rel.version}，點這裡更新"
+                    Ui.tint(updateBtn, Ui.ORANGE)
+                    if (!silent) confirmUpdate(rel)
+                } else {
+                    updateBtn.text = "🔄 檢查更新"
+                    if (!silent) {
+                        val msg = if (rel != null) "已經是最新版 v${BuildConfig.VERSION_NAME}"
+                        else "檢查失敗：${result.exceptionOrNull()?.message ?: "未知錯誤"}"
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun confirmUpdate(rel: Updater.Release) {
+        AlertDialog.Builder(this)
+            .setTitle("更新到 v${rel.version}？")
+            .setMessage(rel.notes.ifBlank { "目前版本 v${BuildConfig.VERSION_NAME}" })
+            .setPositiveButton("下載並安裝") { _, _ -> startDownload(rel) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun startDownload(rel: Updater.Release) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(this, "請允許「安裝未知應用程式」，再回來按一次更新", Toast.LENGTH_LONG).show()
+            open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+        try {
+            downloadId = Updater.download(this, rel)
+        } catch (e: Exception) {
+            Toast.makeText(this, "無法下載：${e.message}", Toast.LENGTH_LONG).show()
+            return
+        }
+        updateBtn.isEnabled = false
+        val poll = object : Runnable {
+            override fun run() {
+                val (status, pct) = Updater.progress(this@MainActivity, downloadId)
+                when (status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        updateBtn.text = "✅ 下載完成，開啟安裝…"
+                        updateBtn.isEnabled = true
+                        try { Updater.install(this@MainActivity, downloadId) } catch (e: Exception) {
+                            Toast.makeText(this@MainActivity, "無法開啟安裝：${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                        downloadId = -1L
+                    }
+                    DownloadManager.STATUS_FAILED -> {
+                        updateBtn.text = "❌ 下載失敗，點這裡重試"
+                        updateBtn.isEnabled = true
+                        downloadId = -1L
+                    }
+                    else -> {
+                        updateBtn.text = "下載中… $pct%"
+                        h.postDelayed(this, 500)
+                    }
+                }
+            }
+        }
+        h.post(poll)
+    }
+
+    // ───────────── 小工具 ─────────────
+
+    private fun dp(v: Int) = Ui.dp(this, v)
+
+    private fun rowLayout() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(48)
+    }
+
+    private fun statusRow(parent: LinearLayout, label: String, check: () -> Boolean, btnText: String, action: () -> Unit) {
+        val row = rowLayout()
+        val tv = TextView(this).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+        val btn = Ui.button(this, btnText, Ui.GREEN) { action() }
+        row.addView(tv); row.addView(btn); parent.addView(row)
+        checks += check
+        refreshers += {
+            val ok = check()
+            tv.text = "${if (ok) "✅" else "❌"} $label"
+            btn.visibility = if (ok) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun manualRow(parent: LinearLayout, label: String, btnText: String, action: () -> Unit) {
+        val row = rowLayout()
+        row.addView(TextView(this).apply {
+            text = "⬜ $label"
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        row.addView(Ui.button(this, btnText, Ui.GRAY) { action() })
+        parent.addView(row)
+    }
+
+    private fun switchRow(parent: LinearLayout, label: String, value: Boolean, onChange: (Boolean) -> Unit) {
+        parent.addView(Switch(this).apply {
+            text = label
+            isChecked = value
+            minimumHeight = dp(48)
+            setOnCheckedChangeListener { _, v -> onChange(v) }
+        })
+    }
+
+    private fun spinnerRow(parent: LinearLayout, label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+        val row = rowLayout()
+        row.addView(TextView(this).apply {
+            text = label
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(12) }
+        })
+        val sp = Spinner(this).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, options)
+        sp.setSelection(selected)
+        sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, view: View?, position: Int, id: Long) = onSelect(position)
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        row.addView(sp)
+        parent.addView(row)
+    }
+
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    private fun askPermissions(force: Boolean = false) {
+        val need = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_MEDIA_AUDIO)
+            .filter { !granted(it) }
+        if (need.isEmpty()) return
+        val sp = getSharedPreferences("settings", MODE_PRIVATE)
+        val blocked = force && need.none { shouldShowRequestPermissionRationale(it) } && sp.getBoolean("asked", false)
+        sp.edit().putBoolean("asked", true).apply()
+        if (blocked) open(appDetails()) else requestPermissions(need.toTypedArray(), 1)
+    }
+
+    private fun accessibilityOn(): Boolean {
+        val s = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        return s.split(':').any {
+            val cn = ComponentName.unflattenFromString(it)
+            cn != null && cn.packageName == packageName && cn.className == RecorderAccessibilityService::class.java.name
+        }
+    }
+
+    private fun notifListenerOn(): Boolean = try {
+        getSystemService(NotificationManager::class.java)
+            .isNotificationListenerAccessGranted(ComponentName(this, LineNotificationListener::class.java))
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun batteryOk() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    private fun appDetails() = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+
+    private fun open(vararg intents: Intent) {
+        for (i in intents) {
+            try {
+                startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Exception) {
+            }
+        }
+        Toast.makeText(this, "打不開設定頁，請手動到系統設定找", Toast.LENGTH_LONG).show()
+    }
+
+    private fun testRecord(btn: Button, out: TextView) {
+        if (!granted(Manifest.permission.RECORD_AUDIO)) { askPermissions(true); return }
+        val src = Prefs.source(this)
+        val f = File(cacheDir, "test.m4a")
+        val r = MediaRecorder(this as Context)
+        try {
+            r.setAudioSource(src)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setOutputFile(f.absolutePath)
+            r.prepare()
+            r.start()
+        } catch (e: Exception) {
+            try { r.release() } catch (_: Exception) {}
+            out.text = "❌ ${Prefs.sourceName(src)} 無法錄音：${e.message ?: e.javaClass.simpleName}"
+            return
+        }
+        btn.isEnabled = false
+        var max = 0
+        var n = 0
+        val tick = object : Runnable {
+            override fun run() {
+                max = maxOf(max, try { r.maxAmplitude } catch (_: Exception) { 0 })
+                n++
+                if (n < 10) {
+                    btn.text = "錄音中… ${5 - n / 2} 秒"
+                    out.text = "請對手機說話（目前音量 $max）"
+                    h.postDelayed(this, 500)
+                } else {
+                    try { r.stop() } catch (_: Exception) {}
+                    r.release()
+                    f.delete()
+                    btn.isEnabled = true
+                    btn.text = "開始試錄 5 秒"
+                    out.text = if (max > 0) "✅ ${Prefs.sourceName(src)} 有收到聲音（最大音量 $max）"
+                    else "❌ ${Prefs.sourceName(src)} 完全沒有聲音，請換別的音源"
+                }
+            }
+        }
+        h.postDelayed(tick, 500)
+    }
+}

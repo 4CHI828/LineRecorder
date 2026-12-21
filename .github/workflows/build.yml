@@ -1,0 +1,49 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Restore signing key
+        env:
+          KS_B64: ${{ secrets.KS_B64 }}
+        run: |
+          if [ -z "$KS_B64" ]; then echo "::error::缺少 KS_B64 secret（簽章金鑰）"; exit 1; fi
+          echo "$KS_B64" | base64 -d > app/chi828-release.jks
+      - name: Build
+        env:
+          KS_PASS: ${{ secrets.KS_PASS }}
+        run: |
+          if [ -z "$KS_PASS" ]; then echo "::error::缺少 KS_PASS secret（金鑰密碼）"; exit 1; fi
+          chmod +x gradlew
+          ./gradlew assembleRelease --stacktrace
+          VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/LINE-Recorder-chi828-v${VER}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LINE-Recorder-APK
+          path: out/*.apk
+      - name: Publish release (for in-app update)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VER }}
+          name: LINE錄音-奇奇828 v${{ env.VER }}
+          body: ${{ github.event.head_commit.message }}
+          files: out/*.apk
+          make_latest: true
