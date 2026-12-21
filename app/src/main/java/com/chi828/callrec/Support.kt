@@ -53,6 +53,85 @@ object Prefs {
 
     fun autoFallback(c: Context) = sp(c).getBoolean("autoFallback", true)
     fun setAutoFallback(c: Context, v: Boolean) = sp(c).edit().putBoolean("autoFallback", v).apply()
+
+    /** 藍芽耳機通話時的音源；-1 = 跟一般相同 */
+    fun btSource(c: Context) = sp(c).getInt("btSource", -1)
+    fun setBtSource(c: Context, v: Int) = sp(c).edit().putInt("btSource", v).apply()
+
+    /** 錄音品質：取樣率、位元率、說明 */
+    data class Quality(val sampleRate: Int, val bitRate: Int, val label: String)
+    val QUALITIES: List<Quality> = listOf(
+        Quality(44100, 96000, "高品質（約 43 MB／小時）"),
+        Quality(22050, 48000, "標準（約 22 MB／小時）"),
+        Quality(16000, 24000, "省空間（約 11 MB／小時）"),
+    )
+    fun quality(c: Context): Quality = QUALITIES.getOrElse(sp(c).getInt("quality", 0)) { QUALITIES[0] }
+    fun qualityIndex(c: Context) = sp(c).getInt("quality", 0).coerceIn(0, QUALITIES.size - 1)
+    fun setQualityIndex(c: Context, v: Int) = sp(c).edit().putInt("quality", v).apply()
+
+    /** 自動清理：保留幾天，0 = 永久保留 */
+    val KEEP_DAYS: List<Int> = listOf(0, 7, 30, 90, 180, 365)
+    fun keepDays(c: Context) = sp(c).getInt("keepDays", 0)
+    fun setKeepDays(c: Context, v: Int) = sp(c).edit().putInt("keepDays", v).apply()
+
+    fun doneNotify(c: Context) = sp(c).getBoolean("doneNotify", true)
+    fun setDoneNotify(c: Context, v: Boolean) = sp(c).edit().putBoolean("doneNotify", v).apply()
+
+    /** 錄音對象：0 全部、1 只錄名單內、2 名單內不錄 */
+    val CONTACT_MODES: List<String> = listOf("全部都錄", "只錄名單內的人", "名單內的人不錄")
+    fun contactMode(c: Context) = sp(c).getInt("contactMode", 0)
+    fun setContactMode(c: Context, v: Int) = sp(c).edit().putInt("contactMode", v).apply()
+
+    fun contactList(c: Context): List<String> =
+        (sp(c).getString("contacts", "") ?: "").lines().map { it.trim() }.filter { it.isNotEmpty() }
+    fun setContactList(c: Context, list: List<String>) =
+        sp(c).edit().putString("contacts", list.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")).apply()
+
+    /** 依名單判斷要不要錄；還不知道名字時回傳 null */
+    fun shouldRecord(c: Context, name: String?): Boolean? {
+        val mode = contactMode(c)
+        if (mode == 0) return true
+        if (name.isNullOrBlank()) return null
+        val inList = contactList(c).any { name.equals(it, ignoreCase = true) || name.contains(it, ignoreCase = true) }
+        return if (mode == 1) inList else !inList
+    }
+
+    /** 外觀：0 跟隨系統、1 淺色、2 深色 */
+    val THEMES: List<String> = listOf("跟隨系統", "淺色", "深色")
+    fun theme(c: Context) = sp(c).getInt("theme", 0).coerceIn(0, 2)
+    fun setTheme(c: Context, v: Int) = sp(c).edit().putInt("theme", v).apply()
+
+    /** 上次跳「服務沒執行」提醒的時間（避免一直跳） */
+    fun lastAlert(c: Context) = sp(c).getLong("lastAlert", 0L)
+    fun setLastAlert(c: Context, v: Long) = sp(c).edit().putLong("lastAlert", v).apply()
+}
+
+/** 錄音的星號與備註（以 MediaStore 的 id 為 key，改檔名也不會掉） */
+object Meta {
+    private fun sp(c: Context) = c.getSharedPreferences("meta", Context.MODE_PRIVATE)
+
+    fun starred(c: Context, id: Long) = sp(c).getBoolean("s$id", false)
+    fun setStar(c: Context, id: Long, v: Boolean) {
+        if (v) sp(c).edit().putBoolean("s$id", true).apply() else sp(c).edit().remove("s$id").apply()
+    }
+
+    fun note(c: Context, id: Long): String? = sp(c).getString("n$id", null)?.takeIf { it.isNotBlank() }
+    fun setNote(c: Context, id: Long, text: String) {
+        if (text.isBlank()) sp(c).edit().remove("n$id").apply() else sp(c).edit().putString("n$id", text.trim()).apply()
+    }
+}
+
+/** 無障礙服務有沒有在系統設定裡打開 */
+object Access {
+    fun enabled(c: Context): Boolean {
+        val s = android.provider.Settings.Secure.getString(
+            c.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return s.split(':').any {
+            val cn = android.content.ComponentName.unflattenFromString(it)
+            cn != null && cn.packageName == c.packageName && cn.className == RecorderAccessibilityService::class.java.name
+        }
+    }
 }
 
 /**
@@ -202,7 +281,7 @@ object CallState {
 object Storage {
     const val REL = "Recordings/LINE錄音/"
 
-    data class Rec(val uri: Uri, val name: String, val dateSec: Long, val durationMs: Long, val size: Long)
+    data class Rec(val id: Long, val uri: Uri, val name: String, val dateSec: Long, val durationMs: Long, val size: Long)
 
     fun safe(s: String): String = s.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), "_").take(80)
 
@@ -239,6 +318,29 @@ object Storage {
         try { c.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
     }
 
+    /** 改檔名（自己錄的檔案才改得動，別的會丟 SecurityException） */
+    fun rename(c: Context, uri: Uri, newName: String) {
+        val v = ContentValues().apply { put(MediaStore.Audio.Media.DISPLAY_NAME, newName) }
+        c.contentResolver.update(uri, v, null, null)
+    }
+
+    /** 刪除超過保留天數、沒加星號的錄音；回傳刪掉幾個（要在背景執行緒呼叫） */
+    fun cleanup(c: Context): Int {
+        val days = Prefs.keepDays(c)
+        if (days <= 0) return 0
+        val cutoff = System.currentTimeMillis() / 1000 - days * 86400L
+        var n = 0
+        for (r in list(c)) {
+            if (r.dateSec >= cutoff || Meta.starred(c, r.id)) continue
+            try {
+                if (c.contentResolver.delete(r.uri, null, null) > 0) { n++; Meta.setNote(c, r.id, "") }
+            } catch (_: Exception) {
+            }
+        }
+        if (n > 0) RecLog.i(c, "自動清理：刪掉 $n 個超過 $days 天的錄音（加星號的保留）")
+        return n
+    }
+
     fun list(c: Context): List<Rec> {
         val out = mutableListOf<Rec>()
         val proj = arrayOf(
@@ -257,6 +359,7 @@ object Storage {
                 while (cur.moveToNext()) {
                     val id = cur.getLong(0)
                     out += Rec(
+                        id = id,
                         uri = android.content.ContentUris.withAppendedId(collection(), id),
                         name = cur.getString(1) ?: "",
                         dateSec = cur.getLong(2),
@@ -300,6 +403,54 @@ object Notifier {
 
     fun hide(c: Context) {
         try { c.getSystemService(NotificationManager::class.java).cancel(ID) } catch (_: Exception) {}
+    }
+
+    private fun canPost(c: Context) =
+        c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    /** 錄完的通知，點了直接播放 */
+    fun showDone(c: Context, text: String, uri: Uri) {
+        if (!canPost(c)) return
+        try {
+            val nm = c.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel("done", "錄音完成", NotificationManager.IMPORTANCE_LOW))
+            val i = Intent(c, RecordingsActivity::class.java)
+                .putExtra(RecordingsActivity.EXTRA_PLAY, uri.toString())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val pi = PendingIntent.getActivity(c, uri.hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val n = Notification.Builder(c, "done")
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("✅ 已錄好")
+                .setContentText(text)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(2000 + (System.currentTimeMillis() % 100000).toInt(), n)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 錄音服務沒在執行的提醒 */
+    fun showAlert(c: Context, text: String) {
+        if (!canPost(c)) return
+        try {
+            val nm = c.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel("alert", "服務提醒", NotificationManager.IMPORTANCE_HIGH))
+            val pi = PendingIntent.getActivity(c, 3, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val n = Notification.Builder(c, "alert")
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("⚠️ LINE錄音沒有在待命")
+                .setContentText(text)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(3, n)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun hideAlert(c: Context) {
+        try { c.getSystemService(NotificationManager::class.java).cancel(3) } catch (_: Exception) {}
     }
 }
 

@@ -5,14 +5,18 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.app.NotificationManager
+import android.app.StatusBarManager
+import android.app.UiModeManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Icon
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -23,6 +27,7 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -77,6 +82,7 @@ class MainActivity : Activity() {
         build()
         askPermissions()
         checkUpdate(silent = true)
+        WatchdogJob.schedule(this)
     }
 
     override fun onResume() {
@@ -205,8 +211,50 @@ class MainActivity : Activity() {
             Prefs.setStartDelayMs(this, Prefs.DELAYS[it])
         }
         switchRow(setCard, "也錄其他通話軟體（WhatsApp、Messenger、Telegram…）", Prefs.allVoip(this)) { Prefs.setAllVoip(this, it) }
+        spinnerRow(setCard, "藍芽耳機時", listOf("音源跟一般相同") + Prefs.SOURCES.map { it.second },
+            Prefs.SOURCES.indexOfFirst { it.first == Prefs.btSource(this) } + 1) {
+            Prefs.setBtSource(this, if (it == 0) -1 else Prefs.SOURCES[it - 1].first)
+        }
+        spinnerRow(setCard, "錄音品質", Prefs.QUALITIES.map { it.label }, Prefs.qualityIndex(this)) {
+            Prefs.setQualityIndex(this, it)
+        }
         switchRow(setCard, "錄音時畫面右上角顯示紅點", Prefs.overlay(this)) { Prefs.setOverlay(this, it) }
         switchRow(setCard, "錄音時顯示通知", Prefs.notify(this)) { Prefs.setNotify(this, it) }
+        switchRow(setCard, "錄完跳通知（點了直接播放）", Prefs.doneNotify(this)) { Prefs.setDoneNotify(this, it) }
+
+        // 錄音對象
+        val whoCard = Ui.card(this)
+        whoCard.addView(Ui.title(this, "👥 錄音對象"))
+        root.addView(whoCard)
+        spinnerRow(whoCard, "要錄誰", Prefs.CONTACT_MODES, Prefs.contactMode(this).coerceIn(0, 2)) {
+            Prefs.setContactMode(this, it)
+            refreshAll()
+        }
+        val listBtn = Ui.button(this, "", Ui.GRAY) { editContacts() }
+        whoCard.addView(listBtn)
+        whoCard.addView(Ui.note(this, "名字跟 LINE 通話通知上顯示的一樣，一行一個。也可以在錄音清單長按某一通，選「以後不錄」。"))
+        refreshers += {
+            val n = Prefs.contactList(this).size
+            listBtn.text = "編輯名單（$n 人）"
+            listBtn.visibility = if (Prefs.contactMode(this) == 0) View.GONE else View.VISIBLE
+        }
+
+        // 儲存空間
+        val keepCard = Ui.card(this)
+        keepCard.addView(Ui.title(this, "🗂 自動清理"))
+        root.addView(keepCard)
+        spinnerRow(keepCard, "保留", Prefs.KEEP_DAYS.map { if (it == 0) "永久保留" else "最近 $it 天" },
+            Prefs.KEEP_DAYS.indexOf(Prefs.keepDays(this)).coerceAtLeast(0)) {
+            Prefs.setKeepDays(this, Prefs.KEEP_DAYS[it])
+        }
+        keepCard.addView(Ui.note(this, "超過天數的錄音會在每次錄完後自動刪除，加了星號的不會刪。"))
+
+        // 快速設定磚
+        val tileCard = Ui.card(this)
+        tileCard.addView(Ui.title(this, "⚡ 快速設定按鈕"))
+        tileCard.addView(Ui.note(this, "加到下拉選單後，一眼就能看到是否待命；點一下可以手動開始／停止錄音，長按打開 App。"))
+        tileCard.addView(Ui.button(this, "加到下拉快速設定", Ui.GREEN) { addTile() })
+        root.addView(tileCard)
 
         // 麥克風測試
         val testCard = Ui.card(this)
@@ -217,6 +265,17 @@ class MainActivity : Activity() {
         testCard.addView(testBtn)
         testCard.addView(testOut)
         root.addView(testCard)
+
+        // 外觀
+        val lookCard = Ui.card(this)
+        lookCard.addView(Ui.title(this, "🎨 外觀"))
+        root.addView(lookCard)
+        spinnerRow(lookCard, "深色模式", Prefs.THEMES, Prefs.theme(this)) {
+            if (it != Prefs.theme(this)) {
+                Prefs.setTheme(this, it)
+                applyTheme(it)
+            }
+        }
 
         // 關於與更新
         val aboutCard = Ui.card(this)
@@ -301,6 +360,64 @@ class MainActivity : Activity() {
             }
             btn.visibility = if (on && running) View.GONE else View.VISIBLE
         }
+    }
+
+    /** 只改這個 App 的深淺色，系統會記住，重開 App 也一樣 */
+    private fun applyTheme(i: Int) {
+        val mode = when (i) {
+            1 -> UiModeManager.MODE_NIGHT_NO
+            2 -> UiModeManager.MODE_NIGHT_YES
+            else -> UiModeManager.MODE_NIGHT_AUTO
+        }
+        try {
+            getSystemService(UiModeManager::class.java).setApplicationNightMode(mode)
+        } catch (e: Exception) {
+            Toast.makeText(this, "無法切換：${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun editContacts() {
+        val et = EditText(this).apply {
+            setText(Prefs.contactList(this@MainActivity).joinToString("\n"))
+            hint = "一行一個名字"
+            minLines = 5
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(et, LinearLayout.LayoutParams(-1, -2))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (Prefs.contactMode(this) == 1) "只錄這些人" else "這些人不錄")
+            .setView(box)
+            .setPositiveButton("儲存") { _, _ ->
+                Prefs.setContactList(this, et.text.toString().lines())
+                refreshAll()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun addTile() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                getSystemService(StatusBarManager::class.java).requestAddTileService(
+                    ComponentName(this, RecTileService::class.java),
+                    "LINE錄音",
+                    Icon.createWithResource(this, R.drawable.ic_stat),
+                    mainExecutor
+                ) { result ->
+                    val msg = when (result) {
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "已加到快速設定"
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "已經加過了"
+                        else -> "沒有加入。可以下拉快速設定 → 編輯，手動把「LINE錄音」拖進去"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+                return
+            } catch (_: Exception) {
+            }
+        }
+        Toast.makeText(this, "請下拉快速設定 → 編輯，把「LINE錄音」拖進去", Toast.LENGTH_LONG).show()
     }
 
     // ───────────── 更新 ─────────────

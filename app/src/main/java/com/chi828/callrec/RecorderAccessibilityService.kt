@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.net.Uri
@@ -31,24 +32,37 @@ import java.util.Locale
  *  1. 音訊模式變成 MODE_IN_COMMUNICATION（系統即時通知）
  *  2. 有語音通話用途的音訊在播放
  *  3. 每 1.5 秒輪詢一次（前兩個都漏掉時的保險）
- * 再用 LINE 的畫面／通話通知確認這通是 LINE。
+ * 再用通話通知／前景 App 判斷是哪個通話軟體。
  */
 class RecorderAccessibilityService : AccessibilityService() {
 
     companion object {
+        const val MANUAL_LABEL = "手動錄音"
+
         @Volatile var instance: RecorderAccessibilityService? = null
         val isRecording: Boolean get() = instance?.recorder != null
         val elapsedMs: Long get() = instance?.let { if (it.recorder != null) System.currentTimeMillis() - it.recStart else 0L } ?: 0L
-        val currentWho: String? get() = instance?.let { if (it.recorder != null) appWho(it.currentApp, it.currentCaller) else null }
+        val currentWho: String? get() = instance?.let {
+            if (it.recorder == null) null
+            else if (it.isManual && it.currentApp == null) MANUAL_LABEL
+            else appWho(it.currentApp, it.currentCaller)
+        }
 
         /** 「LINE · 王小明」或「WhatsApp 通話」 */
         fun appWho(app: String?, who: String?): String {
             val label = if (app == null) "網路通話" else CallState.labelOf(app)
             return if (who != null) "$label · $who" else if (app == null) label else "$label 通話"
         }
+
+        /** 快速設定磚用：沒在錄就手動開始，正在錄就停止。服務沒執行回傳 false */
+        fun toggleManual(): Boolean {
+            val s = instance ?: return false
+            s.h.post { s.toggleManualInternal() }
+            return true
+        }
     }
 
-    private val h = Handler(Looper.getMainLooper())
+    internal val h = Handler(Looper.getMainLooper())
     private lateinit var am: AudioManager
 
     internal var recorder: MediaRecorder? = null
@@ -60,6 +74,8 @@ class RecorderAccessibilityService : AccessibilityService() {
     private var nameHasCaller = false
     private var currentSource = MediaRecorder.AudioSource.MIC
     internal var currentApp: String? = null
+    internal var isManual = false
+    private var currentBt = false
     internal var recStart = 0L
     private var maxAmp = 0
     private var heardSound = false
@@ -67,6 +83,7 @@ class RecorderAccessibilityService : AccessibilityService() {
     private var startPending = false
     private var notCommSince = 0L
     private var lastSkipLog = 0L
+    private var contactSkipLogged = false
     private val triedSources = mutableSetOf<Int>()
     private var overlay: TextView? = null
 
@@ -92,9 +109,12 @@ class RecorderAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             RecLog.i(this, "⚠ 無法註冊音訊模式監聽：${e.message}")
         }
-        CallState.listener = { h.post { evaluate("LINE 通知") } }
+        CallState.listener = { h.post { evaluate("通話通知") } }
         h.removeCallbacks(watchdog)
         h.post(watchdog)
+        Notifier.hideAlert(this)
+        WatchdogJob.schedule(this)
+        RecTileService.refresh(this)
         RecLog.i(this, "無障礙服務已啟動（v${BuildConfig.VERSION_NAME}）")
     }
 
@@ -133,6 +153,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         }
         CallState.listener = null
         instance = null
+        RecTileService.refresh(this)
         RecLog.i(this, "⚠ $reason（之後的通話不會錄，請回 App 檢查）")
     }
 
@@ -149,10 +170,32 @@ class RecorderAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** 目前通話聲音走哪裡：藍芽／擴音／聽筒 */
+    private fun routeName(): String = try {
+        when (am.communicationDevice?.type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "藍芽耳機"
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "擴音"
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "聽筒"
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> "有線耳機"
+            null -> "未知"
+            else -> "其他"
+        }
+    } catch (_: Exception) {
+        "未知"
+    }
+
+    private fun btActive() = routeName() == "藍芽耳機"
+
+    /** 開始錄音用的第一個音源：藍芽耳機時用藍芽專用設定 */
+    private fun initialSource(): Int {
+        val bt = Prefs.btSource(this)
+        return if (bt >= 0 && btActive()) bt else Prefs.source(this)
+    }
+
     private fun evaluate(why: String) {
         if (!::am.isInitialized) return
         if (!Prefs.enabled(this)) {
-            if (recorder != null) stopRecording("已關閉自動錄音")
+            if (recorder != null && !isManual) stopRecording("已關閉自動錄音")
             return
         }
         val now = System.currentTimeMillis()
@@ -161,6 +204,13 @@ class RecorderAccessibilityService : AccessibilityService() {
             if (recorder == null && !startPending) {
                 val app = CallState.detectApp()
                 if (app == CallState.LINE_PKG || Prefs.allVoip(this)) {
+                    if (app != null && Prefs.shouldRecord(this, CallState.callerName) == false) {
+                        if (!contactSkipLogged) {
+                            contactSkipLogged = true
+                            RecLog.i(this, "依名單設定不錄：${appWho(app, CallState.callerName)}")
+                        }
+                        return
+                    }
                     startPending = true
                     triedSources.clear()
                     silentWarned = false
@@ -168,7 +218,7 @@ class RecorderAccessibilityService : AccessibilityService() {
                     RecLog.d(this, "偵測到 ${CallState.labelOf(app)} 通話（$why），${d} 毫秒後開始錄音")
                     h.postDelayed({
                         startPending = false
-                        if (recorder == null && isComm()) startRecording(app, Prefs.source(this))
+                        if (recorder == null && isComm()) startRecording(app, initialSource(), false)
                         else if (recorder == null) RecLog.i(this, "通話在開始錄音前就結束了")
                     }, d)
                 } else if (now - lastSkipLog > 30_000) {
@@ -176,9 +226,23 @@ class RecorderAccessibilityService : AccessibilityService() {
                     RecLog.d(this, "偵測到 ${CallState.labelOf(app)} 通話，不是 LINE，略過（可在設定開「也錄其他通話軟體」）")
                 }
             }
-        } else if (recorder != null) {
-            if (notCommSince == 0L) notCommSince = now
-            else if (now - notCommSince >= 2500) stopRecording("通話結束")
+        } else {
+            contactSkipLogged = false
+            if (recorder != null && !isManual) {
+                if (notCommSince == 0L) notCommSince = now
+                else if (now - notCommSince >= 2500) stopRecording("通話結束")
+            }
+        }
+    }
+
+    private fun toggleManualInternal() {
+        if (recorder != null) {
+            stopRecording(if (isManual) "手動停止" else "從快速設定停止")
+        } else {
+            triedSources.clear()
+            silentWarned = false
+            val app = if (::am.isInitialized && isComm()) CallState.detectApp() else null
+            startRecording(app, if (::am.isInitialized) initialSource() else Prefs.source(this), true)
         }
     }
 
@@ -186,15 +250,21 @@ class RecorderAccessibilityService : AccessibilityService() {
 
     private fun nextSource(): Int? = Prefs.SOURCES.map { it.first }.firstOrNull { it !in triedSources }
 
-    private fun startRecording(app: String?, src: Int) {
+    private fun prefixOf(app: String?, manual: Boolean): String =
+        CallState.APPS[app] ?: if (manual) MANUAL_LABEL else "VoIP"
+
+    private fun startRecording(app: String?, src: Int, manual: Boolean) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             RecLog.i(this, "❌ 沒有麥克風權限，請打開 App 授權")
             return
         }
         currentApp = app
+        isManual = manual
+        currentBt = ::am.isInitialized && btActive()
         val who = if (app != null) CallState.callerName else null
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.TAIWAN).format(Date())
-        val name = Storage.safe(listOfNotNull(CallState.APPS[app] ?: "VoIP", who, stamp).joinToString("_")) + ".m4a"
+        val name = Storage.safe(listOfNotNull(prefixOf(app, manual), who, stamp).joinToString("_")) + ".m4a"
+        val q = Prefs.quality(this)
 
         val uri = Storage.create(this, name)
         if (uri == null) {
@@ -212,8 +282,8 @@ class RecorderAccessibilityService : AccessibilityService() {
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             r.setAudioChannels(1)
-            r.setAudioSamplingRate(44100)
-            r.setAudioEncodingBitRate(96000)
+            r.setAudioSamplingRate(q.sampleRate)
+            r.setAudioEncodingBitRate(q.bitRate)
             r.setOutputFile(p.fileDescriptor)
             r.setOnErrorListener { _, what, extra ->
                 h.post {
@@ -232,10 +302,12 @@ class RecorderAccessibilityService : AccessibilityService() {
             val next = nextSource()
             if (Prefs.autoFallback(this) && next != null) {
                 RecLog.i(this, "⚠ 改用 ${Prefs.sourceName(next)} 再試一次")
-                startRecording(app, next)
+                startRecording(app, next, manual)
             } else {
                 RecLog.i(this, "❌ 這通沒有錄到")
+                isManual = false
                 hideOverlay(); Notifier.hide(this)
+                RecTileService.refresh(this)
             }
             return
         }
@@ -251,9 +323,12 @@ class RecorderAccessibilityService : AccessibilityService() {
         recStart = System.currentTimeMillis()
         heardSound = false
         maxAmp = 0
-        RecLog.i(this, "🔴 開始錄音：${appWho(app, who)} · ${Prefs.sourceName(src)}")
+        val whoText = if (manual && app == null) MANUAL_LABEL else appWho(app, who)
+        val route = if (::am.isInitialized) routeName() else "未知"
+        RecLog.i(this, "🔴 開始錄音：$whoText · ${Prefs.sourceName(src)} · $route")
         showOverlay()
-        if (Prefs.notify(this)) Notifier.show(this, appWho(app, who))
+        if (Prefs.notify(this)) Notifier.show(this, whoText)
+        RecTileService.refresh(this)
         h.removeCallbacks(levelCheck)
         h.postDelayed(levelCheck, 500)
     }
@@ -273,8 +348,9 @@ class RecorderAccessibilityService : AccessibilityService() {
                 val next = nextSource()
                 if (next != null) {
                     RecLog.i(svc, "⚠ ${Prefs.sourceName(currentSource)} 錄 5 秒都沒聲音，改用 ${Prefs.sourceName(next)}")
+                    val manual = isManual
                     stopRecording("換音源", discard = true, keepUi = true)
-                    startRecording(currentApp, next)
+                    startRecording(currentApp, next, manual)
                     return
                 } else if (!silentWarned) {
                     silentWarned = true
@@ -305,34 +381,49 @@ class RecorderAccessibilityService : AccessibilityService() {
         val uri = currentUri
         currentUri = null
         if (uri != null) {
+            val caller = currentCaller
             if (drop || dur < 2000) {
                 Storage.delete(this, uri)
                 if (!discard) RecLog.i(this, "錄音太短或無效，已刪除（$reason）")
+            } else if (!isManual && currentApp != null && Prefs.shouldRecord(this, caller) == false) {
+                // 開始錄時還不知道是誰，錄完才知道是名單設定不錄的人
+                Storage.delete(this, uri)
+                RecLog.i(this, "依名單設定刪除：${appWho(currentApp, caller)}")
             } else {
-                val caller = currentCaller
                 val newName = if (currentApp != null && !nameHasCaller && caller != null)
-                    Storage.safe("${CallState.APPS[currentApp] ?: "VoIP"}_${caller}_$currentStamp") + ".m4a" else null
+                    Storage.safe("${prefixOf(currentApp, isManual)}_${caller}_$currentStamp") + ".m4a" else null
                 Storage.finish(this, uri, newName)
                 if (newName != null) currentName = newName
-                val whoText = appWho(currentApp, caller)
+                val whoText = if (isManual && currentApp == null) MANUAL_LABEL else appWho(currentApp, caller)
                 val reasonText = if (reason == "通話結束") "" else "（$reason）"
                 if (heardSound) {
                     RecLog.i(this, "✅ 錄音完成$reasonText：$whoText · ${fmtDur(dur)} · ${Prefs.sourceName(currentSource)} · 最大音量 $maxAmp")
                 } else {
                     RecLog.i(this, "⚠ 錄音完成但全程沒有聲音$reasonText：$whoText · ${fmtDur(dur)} · ${Prefs.sourceName(currentSource)}")
                 }
-                if (heardSound && currentSource != Prefs.source(this)) {
-                    Prefs.setSource(this, currentSource)
-                    RecLog.i(this, "已把預設音源改成 ${Prefs.sourceName(currentSource)}")
+                if (heardSound && currentSource != initialSourceFor(currentBt)) {
+                    if (currentBt) Prefs.setBtSource(this, currentSource) else Prefs.setSource(this, currentSource)
+                    RecLog.i(this, "已把${if (currentBt) "藍芽耳機時的" else "預設"}音源改成 ${Prefs.sourceName(currentSource)}")
                 }
+                if (Prefs.doneNotify(this) && !discard) Notifier.showDone(this, "$whoText · ${fmtDur(dur)}", uri)
+                val ctx = applicationContext
+                Thread { Storage.cleanup(ctx) }.start()
             }
         }
         notCommSince = 0L
         if (!keepUi) {
             CallState.callerName = null
+            isManual = false
             hideOverlay()
             Notifier.hide(this)
+            RecTileService.refresh(this)
         }
+    }
+
+    /** 藍芽／一般各自目前設定的音源（藍芽沒設定時跟一般相同） */
+    private fun initialSourceFor(bt: Boolean): Int {
+        val b = Prefs.btSource(this)
+        return if (bt && b >= 0) b else Prefs.source(this)
     }
 
     // ───────────── 錄音中紅點 ─────────────

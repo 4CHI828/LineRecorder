@@ -36,6 +36,11 @@ import java.util.Locale
 
 class RecordingsActivity : Activity() {
 
+    companion object {
+        const val EXTRA_PLAY = "play"
+        private const val STARRED = "★"
+    }
+
     private lateinit var header: TextView
     private lateinit var listView: ListView
     private lateinit var search: EditText
@@ -52,6 +57,8 @@ class RecordingsActivity : Activity() {
     private var rows: List<Any> = emptyList()   // String = 日期標題，Storage.Rec = 錄音
     private var player: MediaPlayer? = null
     private var playingUri: Uri? = null
+    private var pendingPlay: String? = null
+    private var pendingRename: Pair<Uri, String>? = null
     private val h = Handler(Looper.getMainLooper())
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.TAIWAN)
     private val dayFmt = SimpleDateFormat("M月d日（E）", Locale.TAIWAN)
@@ -116,10 +123,13 @@ class RecordingsActivity : Activity() {
             val app = appOf(rec.name)
             val d = appIcon(app)
             if (d != null) icon.setImageDrawable(d) else icon.setImageResource(android.R.drawable.ic_btn_speak_now)
-            title.text = (if (playing) "🔊 " else "") + callerOf(rec.name)
+            val star = Meta.starred(ctx, rec.id)
+            title.text = (if (playing) "🔊 " else "") + (if (star) "⭐ " else "") + callerOf(rec.name)
             title.setTextColor(if (playing) Ui.GREEN else sub.currentTextColor)
             title.setTypeface(null, if (playing) Typeface.BOLD else Typeface.NORMAL)
-            sub.text = "$app  ·  ${timeFmt.format(Date(rec.dateSec * 1000))}  ·  ${Formatter.formatShortFileSize(ctx, rec.size)}"
+            val note = Meta.note(ctx, rec.id)
+            sub.text = "$app  ·  ${timeFmt.format(Date(rec.dateSec * 1000))}  ·  ${Formatter.formatShortFileSize(ctx, rec.size)}" +
+                (if (note != null) "\n📝 $note" else "")
             dur.text = if (rec.durationMs > 0) fmtDur(rec.durationMs) else ""
             return ll
         }
@@ -136,7 +146,7 @@ class RecordingsActivity : Activity() {
             setPadding(dp(12), dp(8), dp(12), 0)
         }
         search = EditText(this).apply {
-            hint = "🔍 搜尋名字"
+            hint = "🔍 搜尋名字或備註"
             isSingleLine = true
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             addTextChangedListener(object : TextWatcher {
@@ -210,6 +220,12 @@ class RecordingsActivity : Activity() {
         root.addView(playerBar)
 
         setContentView(root)
+        pendingPlay = intent?.getStringExtra(EXTRA_PLAY)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        pendingPlay = intent?.getStringExtra(EXTRA_PLAY)
     }
 
     override fun onResume() {
@@ -225,6 +241,13 @@ class RecordingsActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        val pr = pendingRename
+        pendingRename = null
+        if (requestCode == 8 && resultCode == RESULT_OK && pr != null) {
+            try { Storage.rename(this, pr.first, pr.second) } catch (e: Exception) {
+                Toast.makeText(this, "改名失敗：${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
         reload()
     }
 
@@ -256,7 +279,7 @@ class RecordingsActivity : Activity() {
     private fun rebuildChips() {
         chips.removeAllViews()
         val counts = all.groupingBy { appOf(it.name) }.eachCount()
-        if (selectedApp != null && !counts.containsKey(selectedApp)) selectedApp = null
+        if (selectedApp != null && selectedApp != STARRED && !counts.containsKey(selectedApp)) selectedApp = null
         fun chip(label: String, app: String?, n: Int) {
             val b = Ui.button(this, "$label $n", if (selectedApp == app) Ui.GREEN else Ui.GRAY) {
                 selectedApp = app
@@ -269,6 +292,8 @@ class RecordingsActivity : Activity() {
             chips.addView(b)
         }
         chip("全部", null, all.size)
+        val starCount = all.count { Meta.starred(this, it.id) }
+        if (starCount > 0) chip("⭐", STARRED, starCount)
         counts.entries.sortedByDescending { it.value }.forEach { chip(it.key, it.key, it.value) }
     }
 
@@ -306,6 +331,11 @@ class RecordingsActivity : Activity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 all = list
                 rebuildRows()
+                val pp = pendingPlay
+                if (pp != null) {
+                    pendingPlay = null
+                    list.firstOrNull { it.uri.toString() == pp }?.let { if (it.uri != playingUri) togglePlay(it) }
+                }
             }
         }.start()
     }
@@ -314,8 +344,13 @@ class RecordingsActivity : Activity() {
         rebuildChips()
         val q = search.text?.toString()?.trim().orEmpty()
         val filtered = all.filter {
-            (selectedApp == null || appOf(it.name) == selectedApp) &&
-                (q.isEmpty() || callerOf(it.name).contains(q, ignoreCase = true))
+            val appOk = when (selectedApp) {
+                null -> true
+                STARRED -> Meta.starred(this, it.id)
+                else -> appOf(it.name) == selectedApp
+            }
+            appOk && (q.isEmpty() || callerOf(it.name).contains(q, ignoreCase = true) ||
+                (Meta.note(this, it.id)?.contains(q, ignoreCase = true) == true))
         }
         val out = mutableListOf<Any>()
         var lastDay = ""
@@ -376,16 +411,91 @@ class RecordingsActivity : Activity() {
     // ───────────── 長按選單 ─────────────
 
     private fun menu(rec: Storage.Rec) {
+        val starred = Meta.starred(this, rec.id)
+        val caller = callerOf(rec.name)
+        val known = !caller.endsWith(" 通話") && caller != RecorderAccessibilityService.MANUAL_LABEL
+        val items = mutableListOf(
+            (if (starred) "☆ 取消星號" else "⭐ 加星號") to { Meta.setStar(this, rec.id, !starred); rebuildRows() },
+            "📝 備註" to { noteDialog(rec) },
+            "✏️ 重新命名" to { renameDialog(rec) },
+            "📤 分享" to { share(rec) },
+            "📂 開啟檔案位置" to { openFolder() },
+        )
+        if (known) items += "🚫 以後不錄「$caller」" to { excludeContact(caller) }
+        items += "🗑 刪除" to { confirmDelete(rec) }
         AlertDialog.Builder(this)
-            .setTitle(callerOf(rec.name))
-            .setItems(arrayOf("分享", "刪除", "開啟檔案位置")) { _, which ->
-                when (which) {
-                    0 -> share(rec)
-                    1 -> confirmDelete(rec)
-                    else -> openFolder()
-                }
-            }
+            .setTitle(caller)
+            .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
             .show()
+    }
+
+    private fun textDialog(title: String, init: String, hint: String, multi: Boolean, onOk: (String) -> Unit) {
+        val et = EditText(this).apply {
+            setText(init)
+            this.hint = hint
+            isSingleLine = !multi
+            if (multi) minLines = 3
+            setSelection(text.length)
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(et, LinearLayout.LayoutParams(-1, -2))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("儲存") { _, _ -> onOk(et.text.toString().trim()) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun noteDialog(rec: Storage.Rec) {
+        textDialog("備註", Meta.note(this, rec.id) ?: "", "例如：討論報價、約時間", true) {
+            Meta.setNote(this, rec.id, it)
+            rebuildRows()
+        }
+    }
+
+    private fun renameDialog(rec: Storage.Rec) {
+        val caller = callerOf(rec.name)
+        val init = if (caller.endsWith(" 通話") || caller == RecorderAccessibilityService.MANUAL_LABEL) "" else caller
+        textDialog("對方名字", init, "輸入名字", false) { newCaller ->
+            if (newCaller.isEmpty()) return@textDialog
+            val base = rec.name.removeSuffix(".m4a")
+            val prefix = base.substringBefore('_')
+            val stamp = if (base.length >= 19) base.takeLast(19) else SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.TAIWAN).format(Date(rec.dateSec * 1000))
+            val newName = Storage.safe(listOf(prefix, newCaller.replace('_', ' '), stamp).joinToString("_")) + ".m4a"
+            try {
+                Storage.rename(this, rec.uri, newName)
+                reload()
+            } catch (_: SecurityException) {
+                // 不是這個 App 錄的檔案，要請系統同意修改
+                try {
+                    pendingRename = rec.uri to newName
+                    val pi = MediaStore.createWriteRequest(contentResolver, listOf(rec.uri))
+                    startIntentSenderForResult(pi.intentSender, 8, null, 0, 0, 0)
+                } catch (e2: Exception) {
+                    pendingRename = null
+                    Toast.makeText(this, "無法改名：${e2.message}", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this, "無法改名：${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun excludeContact(name: String) {
+        val list = Prefs.contactList(this).toMutableList()
+        if (Prefs.contactMode(this) == 1) {
+            list.removeAll { it.equals(name, ignoreCase = true) }
+            Prefs.setContactList(this, list)
+            Toast.makeText(this, "已從「只錄名單」移除「$name」", Toast.LENGTH_LONG).show()
+        } else {
+            if (list.none { it.equals(name, ignoreCase = true) }) list += name
+            Prefs.setContactList(this, list)
+            Prefs.setContactMode(this, 2)
+            Toast.makeText(this, "以後不會錄「$name」（可在主畫面的名單設定修改）", Toast.LENGTH_LONG).show()
+        }
     }
 
     /** 用檔案管理員打開 Recordings/LINE錄音 資料夾 */
