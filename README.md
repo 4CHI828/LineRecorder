@@ -2,6 +2,14 @@
 
 小米 17／Android 17（不需 Root）自動錄 LINE 通話的 App。
 
+## 畫面
+
+| 主畫面 | 錄音清單 | 運作紀錄 |
+|:---:|:---:|:---:|
+| <img src="screenshots/main.png" width="240"> | <img src="screenshots/list.png" width="240"> | <img src="screenshots/log.png" width="240"> |
+
+> 以上是依照 v1.0.2 程式碼畫的介面示意圖，名字和數字都是示範資料；實際畫面的字型與按鈕樣式會依手機系統略有不同。
+
 ## 運作原理
 
 - **無障礙服務**負責錄音。Android 10 以後，只有無障礙服務能在別的 App 通話時同時使用麥克風。
