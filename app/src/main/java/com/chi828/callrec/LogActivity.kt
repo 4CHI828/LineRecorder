@@ -1,6 +1,5 @@
 package com.chi828.callrec
 
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
@@ -18,7 +17,7 @@ import java.util.Date
 import java.util.Locale
 
 /** 運作紀錄：最新的在最上面，可切換「重點／全部／問題」 */
-class LogActivity : Activity() {
+class LogActivity : BaseActivity() {
 
     private lateinit var listView: ListView
     private lateinit var summary: TextView
@@ -88,7 +87,7 @@ class LogActivity : Activity() {
         }
         listOf("重點", "全部", "只看問題").forEachIndexed { i, t ->
             val b = Ui.button(this, t, Ui.GRAY) { mode = i; load() }
-            b.layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(4); marginStart = dp(4) }
+            b.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4); marginStart = dp(4) }
             modeBtns += b
             modes.addView(b)
         }
@@ -113,7 +112,7 @@ class LogActivity : Activity() {
             setPadding(dp(10), dp(4), dp(10), dp(8))
         }
         fun btn(t: String, color: Int, action: () -> Unit) = Ui.button(this, t, color) { action() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4); marginStart = dp(4) }
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4); marginStart = dp(4) }
         }
         bottom.addView(btn("🔄 重新整理", Ui.GRAY) { load() })
         bottom.addView(btn("📤 分享", Ui.BLUE) { share() })

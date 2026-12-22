@@ -1,0 +1,91 @@
+package com.chi828.callrec
+
+import android.content.Context
+import org.json.JSONObject
+
+/**
+ * 設定備份／還原：把所有設定、名單、星號和備註存成一個 JSON 檔，換機時匯入。
+ * 星號和備註以「檔名」對應，錄音檔一起搬到新手機就能對回去。
+ */
+object Backup {
+    private val SKIP = setOf("lastAlert", "unknownStreak", "asked")
+
+    /** 要在背景執行緒呼叫 */
+    fun export(c: Context): String {
+        val root = JSONObject()
+        root.put("app", "LINE錄音-奇奇828")
+        root.put("version", BuildConfig.VERSION_NAME)
+        root.put("exportedAt", System.currentTimeMillis())
+
+        val st = JSONObject()
+        for ((k, v) in c.getSharedPreferences("settings", Context.MODE_PRIVATE).all) {
+            if (k in SKIP || k.startsWith("asked_")) continue
+            val o = JSONObject()
+            when (v) {
+                is Boolean -> { o.put("t", "b"); o.put("v", v) }
+                is Int -> { o.put("t", "i"); o.put("v", v) }
+                is Long -> { o.put("t", "l"); o.put("v", v) }
+                is Float -> { o.put("t", "f"); o.put("v", v.toDouble()) }
+                is String -> { o.put("t", "s"); o.put("v", v) }
+                else -> continue
+            }
+            st.put(k, o)
+        }
+        root.put("settings", st)
+
+        val meta = JSONObject()
+        for (r in Storage.list(c)) {
+            val star = Meta.starred(c, r.id)
+            val note = Meta.note(c, r.id)
+            if (!star && note == null) continue
+            val o = JSONObject()
+            o.put("star", star)
+            if (note != null) o.put("note", note)
+            meta.put(r.name, o)
+        }
+        root.put("recordings", meta)
+        return root.toString(2)
+    }
+
+    /** 回傳結果說明；格式不對會丟例外。要在背景執行緒呼叫 */
+    fun restore(c: Context, text: String): String {
+        val root = JSONObject(text)
+        if (root.optString("app") != "LINE錄音-奇奇828") throw IllegalArgumentException("這不是 LINE錄音 的設定檔")
+
+        var nSettings = 0
+        val st = root.optJSONObject("settings")
+        if (st != null) {
+            val ed = c.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
+            for (k in st.keys()) {
+                val o = st.optJSONObject(k) ?: continue
+                when (o.optString("t")) {
+                    "b" -> ed.putBoolean(k, o.getBoolean("v"))
+                    "i" -> ed.putInt(k, o.getInt("v"))
+                    "l" -> ed.putLong(k, o.getLong("v"))
+                    "f" -> ed.putFloat(k, o.getDouble("v").toFloat())
+                    "s" -> ed.putString(k, o.getString("v"))
+                    else -> continue
+                }
+                nSettings++
+            }
+            ed.apply()
+        }
+
+        var nMeta = 0
+        var nMissing = 0
+        val meta = root.optJSONObject("recordings")
+        if (meta != null) {
+            val byName = Storage.list(c).associateBy { it.name }
+            for (name in meta.keys()) {
+                val o = meta.optJSONObject(name) ?: continue
+                val rec = byName[name]
+                if (rec == null) { nMissing++; continue }
+                Meta.setStar(c, rec.id, o.optBoolean("star", false))
+                if (o.has("note")) Meta.setNote(c, rec.id, o.optString("note"))
+                nMeta++
+            }
+        }
+        val missing = if (nMissing > 0) "，另有 $nMissing 筆的錄音檔不在這支手機上" else ""
+        return "已還原 $nSettings 項設定、$nMeta 筆星號／備註$missing"
+    }
+}

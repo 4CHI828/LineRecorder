@@ -1,0 +1,31 @@
+package com.chi828.callrec
+
+import android.app.Application
+import java.io.PrintWriter
+import java.io.StringWriter
+
+/** App 閃退時把錯誤寫進運作紀錄，分享紀錄就能找到原因 */
+class CallRecApp : Application() {
+
+    override fun onCreate() {
+        super.onCreate()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            try {
+                val sw = StringWriter()
+                e.printStackTrace(PrintWriter(sw))
+                val where = sw.toString().lines()
+                    .map { it.trim() }
+                    .filter { it.startsWith("at ") }
+                    .take(8)
+                    .joinToString(" ← ")
+                RecLog.i(
+                    this,
+                    "❌ App 當機（v${BuildConfig.VERSION_NAME}，${thread.name}）：${e.javaClass.simpleName}: ${e.message ?: ""} | $where"
+                )
+            } catch (_: Throwable) {
+            }
+            previous?.uncaughtException(thread, e)
+        }
+    }
+}

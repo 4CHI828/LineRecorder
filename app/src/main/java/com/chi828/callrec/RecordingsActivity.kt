@@ -1,11 +1,9 @@
 package com.chi828.callrec
 
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
-import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -34,7 +32,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-class RecordingsActivity : Activity() {
+class RecordingsActivity : BaseActivity() {
 
     companion object {
         const val EXTRA_PLAY = "play"
@@ -58,6 +56,13 @@ class RecordingsActivity : Activity() {
     private var player: MediaPlayer? = null
     private var playingUri: Uri? = null
     private var pendingPlay: String? = null
+    private var playingRec: Storage.Rec? = null
+    private var silent: List<Pair<Long, Long>> = emptyList()
+    private var skippedMs = 0L
+    private var speedIdx = 0
+    private val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f)
+    private lateinit var speedBtn: Button
+    private lateinit var skipBtn: Button
     private var pendingRename: Pair<Uri, String>? = null
     private val h = Handler(Looper.getMainLooper())
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.TAIWAN)
@@ -67,13 +72,23 @@ class RecordingsActivity : Activity() {
         override fun run() {
             val p = player ?: return
             try {
+                // 跳過靜音：播到長靜音段落時直接跳到段落結尾
+                if (skipSilenceOn() && p.isPlaying) {
+                    val pos = p.currentPosition.toLong()
+                    val r = silent.firstOrNull { pos >= it.first && pos < it.second - 400 }
+                    if (r != null) {
+                        p.seekTo((r.second - 200).toInt())
+                        skippedMs += r.second - 200 - pos
+                    }
+                }
                 seek.max = p.duration
                 seek.progress = p.currentPosition
-                timeText.text = "${fmtDur(p.currentPosition.toLong())} / ${fmtDur(p.duration.toLong())}"
+                val skipped = if (skippedMs >= 1000) "（已跳過 ${skippedMs / 1000} 秒）" else ""
+                timeText.text = "${fmtDur(p.currentPosition.toLong())} / ${fmtDur(p.duration.toLong())}$skipped"
                 playBtn.text = if (p.isPlaying) "⏸" else "▶"
             } catch (_: Exception) {
             }
-            h.postDelayed(this, 300)
+            h.postDelayed(this, 250)
         }
     }
 
@@ -194,11 +209,10 @@ class RecordingsActivity : Activity() {
             setPadding(dp(14), dp(8), dp(14), dp(10))
         }
         playerTitle = TextView(this).apply { textSize = 14f; maxLines = 1; setTypeface(typeface, Typeface.BOLD) }
-        val controls = LinearLayout(this).apply {
+        val seekRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        playBtn = Ui.button(this, "⏸", Ui.GREEN) { pauseResume() }
         seek = SeekBar(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -209,14 +223,35 @@ class RecordingsActivity : Activity() {
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
-        timeText = TextView(this).apply { textSize = 12f; setPadding(dp(4), 0, dp(8), 0) }
-        val stopBtn = Ui.button(this, "⏹", Ui.GRAY) { stopPlay() }
+        timeText = TextView(this).apply { textSize = 12f; setPadding(dp(4), 0, 0, 0) }
+        seekRow.addView(seek)
+        seekRow.addView(timeText)
+
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun small(text: String, color: Int, action: () -> Unit) = Ui.button(this, text, color) { action() }.apply {
+            textSize = 13f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(2), 0, dp(2), 0)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(3) }
+        }
+        playBtn = small("⏸", Ui.GREEN) { pauseResume() }
+        speedBtn = small("1×", Ui.GRAY) { cycleSpeed() }
+        skipBtn = small("跳靜音", Ui.GRAY) { toggleSkipSilence() }
+        controls.addView(small("⏪10", Ui.GRAY) { jump(-10_000) })
         controls.addView(playBtn)
-        controls.addView(seek)
-        controls.addView(timeText)
-        controls.addView(stopBtn)
+        controls.addView(small("10⏩", Ui.GRAY) { jump(10_000) })
+        controls.addView(speedBtn)
+        controls.addView(skipBtn)
+        controls.addView(small("✂️", Ui.BLUE) { playingRec?.let { clipDialog(it) } })
+        controls.addView(small("⏹", Ui.GRAY) { stopPlay() })
         playerBar.addView(playerTitle)
+        playerBar.addView(seekRow)
         playerBar.addView(controls)
+        updateSkipBtn()
         root.addView(playerBar)
 
         setContentView(root)
@@ -291,7 +326,7 @@ class RecordingsActivity : Activity() {
                 selectedApp = app
                 rebuildRows()
             }
-            b.layoutParams = LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) }
+            b.layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
             b.minWidth = 0
             b.minimumWidth = 0
             b.setPadding(dp(12), 0, dp(12), 0)
@@ -319,20 +354,7 @@ class RecordingsActivity : Activity() {
     private fun reload() {
         val ctx = applicationContext
         Thread {
-            val list = Storage.list(ctx).map { rec ->
-                if (rec.durationMs > 0) rec else {
-                    val mmr = MediaMetadataRetriever()
-                    val d = try {
-                        mmr.setDataSource(ctx, rec.uri)
-                        mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                    } catch (_: Exception) {
-                        0L
-                    } finally {
-                        try { mmr.release() } catch (_: Exception) {}
-                    }
-                    rec.copy(durationMs = d)
-                }
-            }
+            val list = Storage.withDurations(ctx, Storage.list(ctx))
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 all = list
@@ -388,6 +410,11 @@ class RecordingsActivity : Activity() {
             mp.start()
             player = mp
             playingUri = rec.uri
+            playingRec = rec
+            silent = emptyList()
+            skippedMs = 0L
+            applySpeed()
+            if (skipSilenceOn()) analyzeSilence(rec)
             playerTitle.text = "🔊 ${callerOf(rec.name)} · ${dayLabel(rec.dateSec)} ${timeFmt.format(Date(rec.dateSec * 1000))}"
             playerBar.visibility = View.VISIBLE
             h.removeCallbacks(progressTick)
@@ -410,8 +437,156 @@ class RecordingsActivity : Activity() {
         try { player?.release() } catch (_: Exception) {}
         player = null
         playingUri = null
+        playingRec = null
+        silent = emptyList()
         if (::playerBar.isInitialized) playerBar.visibility = View.GONE
         adapter.notifyDataSetChanged()
+    }
+
+    private fun jump(deltaMs: Int) {
+        val p = player ?: return
+        try {
+            p.seekTo((p.currentPosition + deltaMs).coerceIn(0, p.duration))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applySpeed() {
+        val p = player ?: return
+        speedBtn.text = "${speeds[speedIdx].toString().removeSuffix(".0")}×"
+        try {
+            val wasPlaying = p.isPlaying
+            p.playbackParams = p.playbackParams.setSpeed(speeds[speedIdx])
+            if (!wasPlaying) p.pause()      // 暫停中改速度不要自己開始播
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cycleSpeed() {
+        speedIdx = (speedIdx + 1) % speeds.size
+        applySpeed()
+        if (player == null) speedBtn.text = "${speeds[speedIdx].toString().removeSuffix(".0")}×"
+    }
+
+    private fun skipSilenceOn() = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("skipSilence", false)
+
+    private fun updateSkipBtn() {
+        val on = skipSilenceOn()
+        skipBtn.text = if (on) "跳靜音✓" else "跳靜音"
+        Ui.tint(skipBtn, if (on) Ui.GREEN else Ui.GRAY)
+    }
+
+    private fun toggleSkipSilence() {
+        val on = !skipSilenceOn()
+        getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("skipSilence", on).apply()
+        updateSkipBtn()
+        val rec = playingRec
+        if (on && rec != null && silent.isEmpty()) analyzeSilence(rec)
+        Toast.makeText(this, if (on) "播放時會自動跳過超過 1.5 秒的靜音" else "不跳過靜音", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun analyzeSilence(rec: Storage.Rec) {
+        val ctx = applicationContext
+        Thread {
+            val ranges = Media.silentRanges(ctx, rec.uri)
+            runOnUiThread {
+                if (playingUri == rec.uri) {
+                    silent = ranges
+                    if (ranges.isNotEmpty()) {
+                        val total = ranges.sumOf { it.second - it.first } / 1000
+                        Toast.makeText(this, "找到 ${ranges.size} 段靜音，共 $total 秒", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    // ───────────── 截取片段 ─────────────
+
+    private fun clipDialog(rec: Storage.Rec) {
+        val total = (player?.takeIf { rec.uri == playingUri }?.duration?.toLong() ?: rec.durationMs).coerceAtLeast(0)
+        if (total < 2000) {
+            Toast.makeText(this, "錄音太短，無法截取", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pos = player?.takeIf { rec.uri == playingUri }?.currentPosition?.toLong() ?: 0L
+        var startMs = pos.coerceIn(0, total - 1000)
+        var endMs = (startMs + 30_000).coerceAtMost(total)
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val startLabel = TextView(this)
+        val endLabel = TextView(this)
+        val startBar = SeekBar(this).apply { max = total.toInt(); progress = startMs.toInt() }
+        val endBar = SeekBar(this).apply { max = total.toInt(); progress = endMs.toInt() }
+        fun refresh() {
+            startLabel.text = "起點 ${fmtDur(startMs)}"
+            endLabel.text = "終點 ${fmtDur(endMs)}（長度 ${fmtDur(endMs - startMs)}）"
+        }
+        startBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                startMs = p.toLong()
+                if (endMs <= startMs + 1000) { endMs = (startMs + 1000).coerceAtMost(total); endBar.progress = endMs.toInt() }
+                refresh()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        endBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                endMs = p.toLong()
+                if (endMs <= startMs + 1000) { startMs = (endMs - 1000).coerceAtLeast(0); startBar.progress = startMs.toInt() }
+                refresh()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        box.addView(startLabel); box.addView(startBar)
+        box.addView(endLabel); box.addView(endBar)
+        box.addView(Ui.note(this, "拖動調整範圍。播放中按 ✂️ 會從目前播放的位置開始。"))
+        refresh()
+
+        AlertDialog.Builder(this)
+            .setTitle("✂️ 截取片段")
+            .setView(box)
+            .setPositiveButton("儲存") { _, _ -> doClip(rec, startMs, endMs, false) }
+            .setNeutralButton("儲存並分享") { _, _ -> doClip(rec, startMs, endMs, true) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun doClip(rec: Storage.Rec, startMs: Long, endMs: Long, shareAfter: Boolean) {
+        val base = rec.name.removeSuffix(".m4a")
+        val prefix = base.substringBefore('_')
+        val stamp = if (base.length >= 19) base.takeLast(19)
+        else SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.TAIWAN).format(Date(rec.dateSec * 1000))
+        val caller = callerOf(rec.name)
+        val label = "片段 ${Media.clipLabel(startMs)}-${Media.clipLabel(endMs)}"
+        val who = if (caller.endsWith(" 通話") || caller == RecorderAccessibilityService.MANUAL_LABEL) label else "$caller（$label）"
+        val name = Storage.safe("${prefix}_${who.replace('_', ' ')}_$stamp") + ".m4a"
+        val ctx = applicationContext
+        Toast.makeText(this, "截取中…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val out = Media.clip(ctx, rec.uri, startMs, endMs, name)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (out == null) {
+                    Toast.makeText(this, "截取失敗，請看運作紀錄", Toast.LENGTH_LONG).show()
+                } else {
+                    RecLog.i(this, "截取片段：$caller ${Media.clipLabel(startMs)}～${Media.clipLabel(endMs)}")
+                    Toast.makeText(this, "已存成新錄音", Toast.LENGTH_SHORT).show()
+                    reload()
+                    if (shareAfter) {
+                        val i = Intent(Intent.ACTION_SEND).setType("audio/mp4")
+                            .putExtra(Intent.EXTRA_STREAM, out)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        startActivity(Intent.createChooser(i, "分享片段"))
+                    }
+                }
+            }
+        }.start()
     }
 
     // ───────────── 長按選單 ─────────────
@@ -424,6 +599,7 @@ class RecordingsActivity : Activity() {
             (if (starred) "☆ 取消星號" else "⭐ 加星號") to { Meta.setStar(this, rec.id, !starred); rebuildRows() },
             "📝 備註" to { noteDialog(rec) },
             "✏️ 重新命名" to { renameDialog(rec) },
+            "✂️ 截取片段" to { clipDialog(rec) },
             "📤 分享" to { share(rec) },
             "📂 開啟檔案位置" to { openFolder() },
         )

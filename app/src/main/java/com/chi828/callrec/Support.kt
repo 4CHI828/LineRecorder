@@ -104,6 +104,16 @@ object Prefs {
     fun theme(c: Context) = sp(c).getInt("theme", 0).coerceIn(0, 2)
     fun setTheme(c: Context, v: Int) = sp(c).edit().putInt("theme", v).apply()
 
+    /** 字體大小（A- / A+） */
+    val FONT_SCALES: List<Float> = listOf(0.85f, 1.0f, 1.15f, 1.3f, 1.5f)
+    fun fontIndex(c: Context) = sp(c).getInt("fontIdx", 1).coerceIn(0, FONT_SCALES.size - 1)
+    fun setFontIndex(c: Context, v: Int) = sp(c).edit().putInt("fontIdx", v).apply()
+    fun fontScale(c: Context) = FONT_SCALES[fontIndex(c)]
+
+    /** 連續幾通網路通話認不出是哪個 App（偵測失效提醒用） */
+    fun unknownStreak(c: Context) = sp(c).getInt("unknownStreak", 0)
+    fun setUnknownStreak(c: Context, v: Int) = sp(c).edit().putInt("unknownStreak", v).apply()
+
     /** 上次跳「服務沒執行」提醒的時間（避免一直跳） */
     fun lastAlert(c: Context) = sp(c).getLong("lastAlert", 0L)
     fun setLastAlert(c: Context, v: Long) = sp(c).edit().putLong("lastAlert", v).apply()
@@ -216,7 +226,7 @@ object RecLog {
         try {
             val f = file(c)
             if (f.length() > 300_000) f.writeText(f.readText().takeLast(150_000).substringAfter('\n'))
-            f.appendText("${fmt.format(Date())} $level $msg\n")
+            f.appendText("${fmt.format(Date())} $level ${msg.replace('\n', ' ').replace('\r', ' ')}\n")
         } catch (_: Exception) {
         }
     }
@@ -410,6 +420,22 @@ object Storage {
         return n
     }
 
+    /** 補上還沒有長度資料的錄音長度（要在背景執行緒呼叫） */
+    fun withDurations(c: Context, list: List<Rec>): List<Rec> = list.map { rec ->
+        if (rec.durationMs > 0) rec else {
+            val mmr = android.media.MediaMetadataRetriever()
+            val d = try {
+                mmr.setDataSource(c, rec.uri)
+                mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } catch (_: Exception) {
+                0L
+            } finally {
+                try { mmr.release() } catch (_: Exception) {}
+            }
+            rec.copy(durationMs = d)
+        }
+    }
+
     fun list(c: Context): List<Rec> {
         val out = mutableListOf<Rec>()
         val proj = arrayOf(
@@ -500,7 +526,7 @@ object Notifier {
     }
 
     /** 錄音服務沒在執行的提醒 */
-    fun showAlert(c: Context, text: String) {
+    fun showAlert(c: Context, text: String, title: String = "⚠️ LINE錄音沒有在待命") {
         if (!canPost(c)) return
         try {
             val nm = c.getSystemService(NotificationManager::class.java)
@@ -508,7 +534,7 @@ object Notifier {
             val pi = PendingIntent.getActivity(c, 3, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             val n = Notification.Builder(c, "alert")
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("⚠️ LINE錄音沒有在待命")
+                .setContentTitle(title)
                 .setContentText(text)
                 .setAutoCancel(true)
                 .setContentIntent(pi)

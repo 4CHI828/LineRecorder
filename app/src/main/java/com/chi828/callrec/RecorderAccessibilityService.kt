@@ -84,6 +84,9 @@ class RecorderAccessibilityService : AccessibilityService() {
     private var notCommSince = 0L
     private var lastSkipLog = 0L
     private var contactSkipLogged = false
+    private var wasComm = false
+    private var commStartAt = 0L
+    private var callAppSeen = false
     private val triedSources = mutableSetOf<Int>()
     private var overlay: TextView? = null
 
@@ -213,6 +216,16 @@ class RecorderAccessibilityService : AccessibilityService() {
         }
         val now = System.currentTimeMillis()
 
+        // 偵測失效提醒：網路通話結束時，看這通有沒有認出是哪個 App
+        val commNow = isComm()
+        if (commNow) {
+            if (!wasComm) { commStartAt = now; callAppSeen = false }
+            if (CallState.detectApp() != null) callAppSeen = true
+        } else if (wasComm) {
+            onVoipCallEnded(now - commStartAt)
+        }
+        wasComm = commNow
+
         // 正在錄：看通話結束了沒（手動錄音不會自動停）
         if (recorder != null) {
             if (isManual) return
@@ -259,6 +272,25 @@ class RecorderAccessibilityService : AccessibilityService() {
             if (recorder == null && stillInCall(app)) startRecording(app, initialSource(), false)
             else if (recorder == null) RecLog.i(this, "通話在開始錄音前就結束了")
         }, d)
+    }
+
+    private fun onVoipCallEnded(durMs: Long) {
+        if (durMs < 10_000) return            // 太短的不算（可能是語音訊息之類）
+        if (callAppSeen) {
+            if (Prefs.unknownStreak(this) != 0) Prefs.setUnknownStreak(this, 0)
+            return
+        }
+        val n = Prefs.unknownStreak(this) + 1
+        Prefs.setUnknownStreak(this, n)
+        RecLog.i(this, "⚠ 這通網路通話認不出是哪個 App（連續第 $n 通）")
+        if (n >= 3) {
+            Prefs.setUnknownStreak(this, 0)
+            Notifier.showAlert(
+                this,
+                "連續 $n 通網路通話都認不出是哪個 App，LINE 可能改版了。請到「運作紀錄」分享給開發者。",
+                "⚠️ LINE錄音可能偵測不到通話"
+            )
+        }
     }
 
     private fun toggleManualInternal() {

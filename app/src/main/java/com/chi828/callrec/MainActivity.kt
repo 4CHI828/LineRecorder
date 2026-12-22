@@ -1,7 +1,6 @@
 package com.chi828.callrec
 
 import android.Manifest
-import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.app.NotificationManager
@@ -40,7 +39,12 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-class MainActivity : Activity() {
+class MainActivity : BaseActivity() {
+
+    companion object {
+        private const val REQ_EXPORT = 31
+        private const val REQ_IMPORT = 32
+    }
 
     private lateinit var root: LinearLayout
     private lateinit var statusCard: LinearLayout
@@ -96,6 +100,70 @@ class MainActivity : Activity() {
         h.removeCallbacks(ticker)
     }
 
+    // ───────────── 備份與還原 ─────────────
+
+    private fun exportSettings() {
+        val name = "LINE錄音設定_" + SimpleDateFormat("yyyy-MM-dd", Locale.TAIWAN).format(Date()) + ".json"
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/json")
+            .putExtra(Intent.EXTRA_TITLE, name)
+        try { startActivityForResult(i, REQ_EXPORT) } catch (e: Exception) {
+            Toast.makeText(this, "無法開啟存檔畫面：${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun importSettings() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain", "application/octet-stream"))
+        try { startActivityForResult(i, REQ_IMPORT) } catch (e: Exception) {
+            Toast.makeText(this, "無法開啟選檔畫面：${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        val ctx = applicationContext
+        when (requestCode) {
+            REQ_EXPORT -> Thread {
+                val msg = try {
+                    val text = Backup.export(ctx)
+                    ctx.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray()) }
+                    RecLog.i(ctx, "已匯出設定")
+                    "已匯出設定"
+                } catch (e: Exception) {
+                    "匯出失敗：${e.message}"
+                }
+                runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+            }.start()
+            REQ_IMPORT -> Thread {
+                val result = try {
+                    val text = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                        ?: throw IllegalStateException("讀不到檔案")
+                    Result.success(Backup.restore(ctx, text))
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                runOnUiThread {
+                    val ok = result.getOrNull()
+                    if (ok != null) {
+                        RecLog.i(this, "匯入設定：$ok")
+                        Toast.makeText(this, ok, Toast.LENGTH_LONG).show()
+                        applyTheme(Prefs.theme(this))
+                        recreate()
+                    } else {
+                        Toast.makeText(this, "匯入失敗：${result.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -148,12 +216,16 @@ class MainActivity : Activity() {
         }
         recBtn = Ui.button(this, "🎧 錄音清單", Ui.GREEN) {
             startActivity(Intent(this, RecordingsActivity::class.java))
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(4) } }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) } }
         logBtn = Ui.button(this, "📋 運作紀錄", Ui.BLUE) {
             startActivity(Intent(this, LogActivity::class.java))
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginStart = dp(4) } }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4); marginEnd = dp(4) } }
+        val statsBtn = Ui.button(this, "📊 統計", Ui.ORANGE) {
+            startActivity(Intent(this, StatsActivity::class.java))
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 0.8f).apply { marginStart = dp(4) } }
         quick.addView(recBtn)
         quick.addView(logBtn)
+        quick.addView(statsBtn)
         root.addView(quick)
 
         // 必要設定（全部完成時自動收起）
@@ -283,6 +355,33 @@ class MainActivity : Activity() {
                 applyTheme(it)
             }
         }
+
+        val fontRow = rowLayout()
+        val fontLabel = TextView(this).apply {
+            text = "字體大小 ${(Prefs.fontScale(this@MainActivity) * 100).toInt()}%"
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        fontRow.addView(fontLabel)
+        fontRow.addView(Ui.button(this, "A−", Ui.GRAY) { changeFont(-1) }.apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+        })
+        fontRow.addView(Ui.button(this, "A+", Ui.GRAY) { changeFont(1) })
+        lookCard.addView(fontRow)
+        lookCard.addView(Ui.note(this, "每個畫面右上角也有 A− / A+。"))
+
+        // 備份與還原
+        val bakCard = Ui.card(this)
+        bakCard.addView(Ui.title(this, "💾 設定備份"))
+        val bakRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bakRow.addView(Ui.button(this, "匯出設定", Ui.BLUE) { exportSettings() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) }
+        })
+        bakRow.addView(Ui.button(this, "匯入設定", Ui.GRAY) { importSettings() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4) }
+        })
+        bakCard.addView(bakRow)
+        bakCard.addView(Ui.note(this, "包含所有設定、錄音對象名單、星號和備註。換機時先把錄音檔搬過去，再匯入設定。"))
+        root.addView(bakCard)
 
         // 關於與更新
         val aboutCard = Ui.card(this)
