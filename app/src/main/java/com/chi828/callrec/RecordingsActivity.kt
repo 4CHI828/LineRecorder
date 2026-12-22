@@ -306,10 +306,11 @@ class RecordingsActivity : BaseActivity() {
     }
 
     private fun appIcon(label: String): Drawable? = iconCache.getOrPut(label) {
-        val pkg = CallState.pkgOfLabel(label) ?: return@getOrPut null
-        // 普通電話用手機的電話 App 圖示
-        val candidates = if (pkg == CallState.PHONE)
-            listOf("com.android.contacts", "com.google.android.dialer", "com.android.dialer") else listOf(pkg)
+        val pkgs = CallState.pkgsOfLabel(label)
+        if (pkgs.isEmpty()) return@getOrPut null
+        // 普通電話用手機的電話 App 圖示；其他用該通話軟體的圖示（同名的都試）
+        val candidates = if (CallState.PHONE in pkgs)
+            listOf("com.android.contacts", "com.google.android.dialer", "com.android.dialer") else pkgs
         for (p in candidates) {
             try { return@getOrPut packageManager.getApplicationIcon(p) } catch (_: Exception) {}
         }

@@ -309,6 +309,9 @@ object CallState {
     /** 從顯示名稱找回套件名稱（給錄音清單抓 App 圖示用） */
     fun pkgOfLabel(label: String): String? = APPS.entries.firstOrNull { it.value == label }?.key
 
+    /** 同一個名稱的所有套件（例如 Messenger 和 Messenger Lite） */
+    fun pkgsOfLabel(label: String): List<String> = APPS.entries.filter { it.value == label }.map { it.key }
+
     @Volatile var callNotifPkg: String? = null      // 目前有通話通知的 App
     @Volatile var lastCallNotifPkg: String? = null
     @Volatile var callNotifTime = 0L
