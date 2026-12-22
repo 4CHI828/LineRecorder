@@ -42,6 +42,9 @@ object Prefs {
     fun startDelayMs(c: Context) = sp(c).getInt("delay", 1000)
     fun setStartDelayMs(c: Context, v: Int) = sp(c).edit().putInt("delay", v).apply()
 
+    fun recordPhone(c: Context) = sp(c).getBoolean("recordPhone", false)
+    fun setRecordPhone(c: Context, v: Boolean) = sp(c).edit().putBoolean("recordPhone", v).apply()
+
     fun allVoip(c: Context) = sp(c).getBoolean("allVoip", false)
     fun setAllVoip(c: Context, v: Boolean) = sp(c).edit().putBoolean("allVoip", v).apply()
 
@@ -208,9 +211,24 @@ object RecLog {
 object CallState {
     const val LINE_PKG = "jp.naver.line.android"
 
+    /** 普通電話（不是真的套件名稱，只當作分類用） */
+    const val PHONE = "phone"
+
+    /** 系統電話 App：用它們的通話通知抓對方名字或號碼 */
+    val PHONE_PKGS: Set<String> = setOf(
+        "com.android.incallui",
+        "com.android.contacts",
+        "com.google.android.dialer",
+        "com.android.dialer",
+        "com.android.server.telecom",
+        "com.android.phone",
+        "com.samsung.android.incallui",
+    )
+
     /** 支援的通話軟體：套件名稱 → 顯示名稱（顯示名稱也是檔名開頭，不能有底線） */
     val APPS: Map<String, String> = linkedMapOf(
         LINE_PKG to "LINE",
+        PHONE to "電話",
         "com.whatsapp" to "WhatsApp",
         "com.whatsapp.w4b" to "WhatsApp",
         "com.facebook.orca" to "Messenger",
@@ -240,9 +258,13 @@ object CallState {
     @Volatile var fgApp: String? = null              // 最近在前景的通話軟體
     @Volatile var fgAppTime = 0L
     @Volatile var callerName: String? = null
+    @Volatile var phoneCaller: String? = null           // 普通電話的對方名字／號碼
     @Volatile var listener: (() -> Unit)? = null
 
     fun changed() { listener?.invoke() }
+
+    /** 這個通話軟體目前抓到的對方名字 */
+    fun callerFor(app: String?): String? = if (app == PHONE) phoneCaller else if (app != null) callerName else null
 
     fun noteCallNotif(pkg: String, n: Notification) {
         lastCallNotifPkg = pkg

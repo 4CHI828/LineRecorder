@@ -11,6 +11,9 @@
 
     <queries>
         <package android:name="jp.naver.line.android" />
+        <package android:name="com.android.contacts" />
+        <package android:name="com.google.android.dialer" />
+        <package android:name="com.android.dialer" />
         <package android:name="com.android.fileexplorer" />
         <package android:name="com.mi.android.globalFileexplorer" />
         <package android:name="com.google.android.documentsui" />

@@ -38,11 +38,24 @@ class LineNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         if (CallState.APPS.containsKey(pkg)) scan()
+        else if (pkg in CallState.PHONE_PKGS) phoneNote(sbn)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         if (CallState.APPS.containsKey(pkg)) scan()
+    }
+
+    /** 普通電話的通話通知：記下對方名字或號碼 */
+    private fun phoneNote(sbn: StatusBarNotification) {
+        val n = sbn.notification ?: return
+        if (!CallState.isCallNotification(n)) return
+        val title = CallState.titleOf(n) ?: return
+        if (title != CallState.phoneCaller) {
+            CallState.phoneCaller = title
+            RecLog.d(this, "偵測到電話通話通知（$title）")
+            CallState.changed()
+        }
     }
 
     private fun findCall(): StatusBarNotification? {

@@ -272,7 +272,13 @@ class RecordingsActivity : Activity() {
 
     private fun appIcon(label: String): Drawable? = iconCache.getOrPut(label) {
         val pkg = CallState.pkgOfLabel(label) ?: return@getOrPut null
-        try { packageManager.getApplicationIcon(pkg) } catch (_: Exception) { null }
+        // 普通電話用手機的電話 App 圖示
+        val candidates = if (pkg == CallState.PHONE)
+            listOf("com.android.contacts", "com.google.android.dialer", "com.android.dialer") else listOf(pkg)
+        for (p in candidates) {
+            try { return@getOrPut packageManager.getApplicationIcon(p) } catch (_: Exception) {}
+        }
+        null
     }
 
     /** 依通話軟體分類的按鈕列 */

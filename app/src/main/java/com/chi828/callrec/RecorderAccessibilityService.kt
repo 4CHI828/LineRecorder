@@ -121,6 +121,13 @@ class RecorderAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
         val pkg = e.packageName?.toString() ?: return
+        if (pkg in CallState.PHONE_PKGS) {
+            if (e.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+                val n = e.parcelableData as? Notification
+                if (n != null && CallState.isCallNotification(n)) CallState.titleOf(n)?.let { CallState.phoneCaller = it }
+            }
+            return
+        }
         if (!CallState.APPS.containsKey(pkg)) return
         if (e.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             val n = e.parcelableData as? Notification
@@ -170,6 +177,12 @@ class RecorderAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** 普通電話通話中 */
+    private fun isCell(): Boolean = am.mode == AudioManager.MODE_IN_CALL
+
+    /** 這種通話還在進行嗎 */
+    private fun stillInCall(app: String?): Boolean = if (app == CallState.PHONE) isCell() else isComm()
+
     /** 目前通話聲音走哪裡：藍芽／擴音／聽筒 */
     private fun routeName(): String = try {
         when (am.communicationDevice?.type) {
@@ -199,40 +212,53 @@ class RecorderAccessibilityService : AccessibilityService() {
             return
         }
         val now = System.currentTimeMillis()
-        if (isComm()) {
-            notCommSince = 0L
-            if (recorder == null && !startPending) {
-                val app = CallState.detectApp()
-                if (app == CallState.LINE_PKG || Prefs.allVoip(this)) {
-                    if (app != null && Prefs.shouldRecord(this, CallState.callerName) == false) {
-                        if (!contactSkipLogged) {
-                            contactSkipLogged = true
-                            RecLog.i(this, "依名單設定不錄：${appWho(app, CallState.callerName)}")
-                        }
-                        return
-                    }
-                    startPending = true
-                    triedSources.clear()
-                    silentWarned = false
-                    val d = Prefs.startDelayMs(this).toLong()
-                    RecLog.d(this, "偵測到 ${CallState.labelOf(app)} 通話（$why），${d} 毫秒後開始錄音")
-                    h.postDelayed({
-                        startPending = false
-                        if (recorder == null && isComm()) startRecording(app, initialSource(), false)
-                        else if (recorder == null) RecLog.i(this, "通話在開始錄音前就結束了")
-                    }, d)
-                } else if (now - lastSkipLog > 30_000) {
-                    lastSkipLog = now
-                    RecLog.d(this, "偵測到 ${CallState.labelOf(app)} 通話，不是 LINE，略過（可在設定開「也錄其他通話軟體」）")
-                }
+
+        // 正在錄：看通話結束了沒（手動錄音不會自動停）
+        if (recorder != null) {
+            if (isManual) return
+            if (stillInCall(currentApp)) {
+                notCommSince = 0L
+            } else if (notCommSince == 0L) {
+                notCommSince = now
+            } else if (now - notCommSince >= 2500) {
+                stopRecording("通話結束")
             }
-        } else {
-            contactSkipLogged = false
-            if (recorder != null && !isManual) {
-                if (notCommSince == 0L) notCommSince = now
-                else if (now - notCommSince >= 2500) stopRecording("通話結束")
-            }
+            return
         }
+        if (startPending) return
+
+        val cell = Prefs.recordPhone(this) && isCell()
+        val voip = !cell && isComm()
+        if (!cell && !voip) {
+            contactSkipLogged = false
+            return
+        }
+        notCommSince = 0L
+        val app: String? = if (cell) CallState.PHONE else CallState.detectApp()
+        if (!cell && app != CallState.LINE_PKG && !Prefs.allVoip(this)) {
+            if (now - lastSkipLog > 30_000) {
+                lastSkipLog = now
+                RecLog.d(this, "偵測到 ${CallState.labelOf(app)} 通話，不是 LINE，略過（可在設定開「也錄其他通話軟體」）")
+            }
+            return
+        }
+        if (app != null && Prefs.shouldRecord(this, CallState.callerFor(app)) == false) {
+            if (!contactSkipLogged) {
+                contactSkipLogged = true
+                RecLog.i(this, "依名單設定不錄：${appWho(app, CallState.callerFor(app))}")
+            }
+            return
+        }
+        startPending = true
+        triedSources.clear()
+        silentWarned = false
+        val d = Prefs.startDelayMs(this).toLong()
+        RecLog.d(this, "偵測到 ${CallState.labelOf(app)} 通話（$why），${d} 毫秒後開始錄音")
+        h.postDelayed({
+            startPending = false
+            if (recorder == null && stillInCall(app)) startRecording(app, initialSource(), false)
+            else if (recorder == null) RecLog.i(this, "通話在開始錄音前就結束了")
+        }, d)
     }
 
     private fun toggleManualInternal() {
@@ -241,7 +267,12 @@ class RecorderAccessibilityService : AccessibilityService() {
         } else {
             triedSources.clear()
             silentWarned = false
-            val app = if (::am.isInitialized && isComm()) CallState.detectApp() else null
+            val app = when {
+                !::am.isInitialized -> null
+                isCell() -> CallState.PHONE
+                isComm() -> CallState.detectApp()
+                else -> null
+            }
             startRecording(app, if (::am.isInitialized) initialSource() else Prefs.source(this), true)
         }
     }
@@ -261,7 +292,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         currentApp = app
         isManual = manual
         currentBt = ::am.isInitialized && btActive()
-        val who = if (app != null) CallState.callerName else null
+        val who = CallState.callerFor(app)
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.TAIWAN).format(Date())
         val name = Storage.safe(listOfNotNull(prefixOf(app, manual), who, stamp).joinToString("_")) + ".m4a"
         val q = Prefs.quality(this)
@@ -341,7 +372,7 @@ class RecorderAccessibilityService : AccessibilityService() {
             val amp = try { r.maxAmplitude } catch (_: Exception) { 0 }
             if (amp > 0) heardSound = true
             if (amp > maxAmp) maxAmp = amp
-            if (currentApp != null && currentCaller == null) CallState.callerName?.let { currentCaller = it }
+            if (currentApp != null && currentCaller == null) CallState.callerFor(currentApp)?.let { currentCaller = it }
             val el = System.currentTimeMillis() - recStart
             if (!heardSound && el >= 5000 && Prefs.autoFallback(svc)) {
                 triedSources.add(currentSource)
@@ -412,7 +443,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         }
         notCommSince = 0L
         if (!keepUi) {
-            CallState.callerName = null
+            if (currentApp == CallState.PHONE) CallState.phoneCaller = null else CallState.callerName = null
             isManual = false
             hideOverlay()
             Notifier.hide(this)

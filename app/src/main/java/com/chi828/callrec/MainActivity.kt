@@ -210,7 +210,12 @@ class MainActivity : Activity() {
             Prefs.DELAYS.indexOf(Prefs.startDelayMs(this)).coerceAtLeast(0)) {
             Prefs.setStartDelayMs(this, Prefs.DELAYS[it])
         }
-        switchRow(setCard, "也錄其他通話軟體（WhatsApp、Messenger、Telegram…）", Prefs.allVoip(this)) { Prefs.setAllVoip(this, it) }
+        switchRow(setCard, "也錄其他通話軟體（WhatsApp、Messenger、Telegram…）", Prefs.allVoip(this)) { Prefs.setAllVoip(this, it); updateLive() }
+        switchRow(setCard, "也錄普通電話", Prefs.recordPhone(this)) {
+            Prefs.setRecordPhone(this, it)
+            updateLive()
+            if (it) Toast.makeText(this, "打一通電話測試看看，如果只錄到自己，可以試試開擴音或換音源", Toast.LENGTH_LONG).show()
+        }
         spinnerRow(setCard, "藍芽耳機時", listOf("音源跟一般相同") + Prefs.SOURCES.map { it.second },
             Prefs.SOURCES.indexOfFirst { it.first == Prefs.btSource(this) } + 1) {
             Prefs.setBtSource(this, if (it == 0) -1 else Prefs.SOURCES[it - 1].first)
@@ -302,7 +307,11 @@ class MainActivity : Activity() {
                 sub = RecorderAccessibilityService.currentWho ?: ""; color = Ui.RED
             }
             else -> {
-                title = "🟢 待命中"; sub = if (Prefs.allVoip(this)) "LINE 和其他通話軟體通話時會自動錄音" else "LINE 通話時會自動錄音"; color = Ui.GREEN
+                title = "🟢 待命中"
+                val what = mutableListOf(if (Prefs.allVoip(this)) "LINE 和其他通話軟體" else "LINE")
+                if (Prefs.recordPhone(this)) what += "普通電話"
+                sub = "${what.joinToString("、")}通話時會自動錄音"
+                color = Ui.GREEN
             }
         }
         statusTitle.text = title
