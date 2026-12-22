@@ -172,6 +172,7 @@ class MainActivity : Activity() {
         statusRow(setupBody, "麥克風權限", { granted(Manifest.permission.RECORD_AUDIO) }, "授權") { askPermissions(true) }
         statusRow(setupBody, "通知權限", { granted(Manifest.permission.POST_NOTIFICATIONS) }, "授權") { askPermissions(true) }
         accessibilityRow(setupBody)
+        phonePermRow(setupBody)
         statusRow(setupBody, "通知存取（抓 LINE 來電名稱）", { notifListenerOn() }, "開啟") {
             open(
                 Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
@@ -214,6 +215,7 @@ class MainActivity : Activity() {
         switchRow(setCard, "也錄普通電話", Prefs.recordPhone(this)) {
             Prefs.setRecordPhone(this, it)
             updateLive()
+            if (it) askPermissions(true)
             if (it) Toast.makeText(this, "打一通電話測試看看，如果只錄到自己，可以試試開擴音或換音源", Toast.LENGTH_LONG).show()
         }
         spinnerRow(setCard, "藍芽耳機時", listOf("音源跟一般相同") + Prefs.SOURCES.map { it.second },
@@ -351,6 +353,22 @@ class MainActivity : Activity() {
         val head = if (allOk) "✅ 必要設定全部完成" else "⚠️ 必要設定 $ok/$total 完成"
         setupHeader.text = head + (if (expanded) "   ▲" else "   ▼")
         setupHeader.setTextColor(if (allOk) Ui.GREEN else Ui.ORANGE)
+    }
+
+    /** 有開「也錄普通電話」才顯示：通話紀錄權限（電話錄音檔名用） */
+    private fun phonePermRow(parent: LinearLayout) {
+        val row = rowLayout()
+        val tv = TextView(this).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+        val btn = Ui.button(this, "授權", Ui.GREEN) { askPermissions(true) }
+        row.addView(tv); row.addView(btn); parent.addView(row)
+        checks += { !Prefs.recordPhone(this) || granted(Manifest.permission.READ_CALL_LOG) }
+        refreshers += {
+            val on = Prefs.recordPhone(this)
+            val ok = granted(Manifest.permission.READ_CALL_LOG)
+            row.visibility = if (on) View.VISIBLE else View.GONE
+            tv.text = "${if (ok) "✅" else "❌"} 通話紀錄、聯絡人（電話錄音檔名用）"
+            btn.visibility = if (ok) View.GONE else View.VISIBLE
+        }
     }
 
     private fun accessibilityRow(parent: LinearLayout) {
@@ -578,12 +596,14 @@ class MainActivity : Activity() {
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun askPermissions(force: Boolean = false) {
-        val need = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_MEDIA_AUDIO)
-            .filter { !granted(it) }
+        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_MEDIA_AUDIO)
+        if (Prefs.recordPhone(this)) perms += listOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS)
+        val need = perms.filter { !granted(it) }
         if (need.isEmpty()) return
         val sp = getSharedPreferences("settings", MODE_PRIVATE)
-        val blocked = force && need.none { shouldShowRequestPermissionRationale(it) } && sp.getBoolean("asked", false)
-        sp.edit().putBoolean("asked", true).apply()
+        // 每個權限問過一次、又被拒絕到不再跳視窗，才改開設定頁
+        val blocked = force && need.all { sp.getBoolean("asked_$it", false) && !shouldShowRequestPermissionRationale(it) }
+        sp.edit().apply { need.forEach { putBoolean("asked_$it", true) } }.apply()
         if (blocked) open(appDetails()) else requestPermissions(need.toTypedArray(), 1)
     }
 

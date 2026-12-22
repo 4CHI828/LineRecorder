@@ -109,6 +109,53 @@ object Prefs {
     fun setLastAlert(c: Context, v: Long) = sp(c).edit().putLong("lastAlert", v).apply()
 }
 
+/** 普通電話：通話結束後從通話紀錄找出對方的聯絡人名稱或號碼 */
+object PhoneInfo {
+    fun canRead(c: Context) =
+        c.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+
+    /** 回傳聯絡人名稱（存在通訊錄裡的話），不然回傳號碼；找不到回傳 null。要在背景執行緒呼叫 */
+    fun lookup(c: Context, callStartMs: Long): String? {
+        if (!canRead(c)) return null
+        try {
+            val proj = arrayOf(
+                android.provider.CallLog.Calls.NUMBER,
+                android.provider.CallLog.Calls.CACHED_NAME,
+                android.provider.CallLog.Calls.DATE,
+            )
+            c.contentResolver.query(
+                android.provider.CallLog.Calls.CONTENT_URI, proj,
+                "${android.provider.CallLog.Calls.DATE} >= ?", arrayOf((callStartMs - 10 * 60_000L).toString()),
+                "${android.provider.CallLog.Calls.DATE} DESC"
+            )?.use { cur ->
+                if (cur.moveToFirst()) {
+                    val number = cur.getString(0)?.trim().orEmpty()
+                    val cached = cur.getString(1)?.trim().orEmpty()
+                    if (cached.isNotEmpty()) return cached
+                    if (number.isEmpty()) return null
+                    return contactName(c, number) ?: number
+                }
+            }
+        } catch (e: Exception) {
+            RecLog.d(c, "讀取通話紀錄失敗：${e.message}")
+        }
+        return null
+    }
+
+    private fun contactName(c: Context, number: String): String? {
+        if (c.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+        return try {
+            val uri = Uri.withAppendedPath(
+                android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number)
+            )
+            c.contentResolver.query(uri, arrayOf(android.provider.ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)
+                ?.use { cur -> if (cur.moveToFirst()) cur.getString(0)?.trim()?.takeIf { it.isNotEmpty() } else null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
 /** 錄音的星號與備註（以 MediaStore 的 id 為 key，改檔名也不會掉） */
 object Meta {
     private fun sp(c: Context) = c.getSharedPreferences("meta", Context.MODE_PRIVATE)

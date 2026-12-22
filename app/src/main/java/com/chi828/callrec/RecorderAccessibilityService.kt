@@ -436,8 +436,14 @@ class RecorderAccessibilityService : AccessibilityService() {
                     if (currentBt) Prefs.setBtSource(this, currentSource) else Prefs.setSource(this, currentSource)
                     RecLog.i(this, "已把${if (currentBt) "藍芽耳機時的" else "預設"}音源改成 ${Prefs.sourceName(currentSource)}")
                 }
-                if (Prefs.doneNotify(this) && !discard) Notifier.showDone(this, "$whoText · ${fmtDur(dur)}", uri)
                 val ctx = applicationContext
+                val phoneNoName = currentApp == CallState.PHONE && caller == null && !isManual
+                if (phoneNoName) {
+                    // 普通電話抓不到名字：等通話紀錄寫好後，用聯絡人名稱或號碼改檔名
+                    fixPhoneName(ctx, uri, currentStamp, recStart, dur)
+                } else if (Prefs.doneNotify(this) && !discard) {
+                    Notifier.showDone(this, "$whoText · ${fmtDur(dur)}", uri)
+                }
                 Thread { Storage.cleanup(ctx) }.start()
             }
         }
@@ -449,6 +455,35 @@ class RecorderAccessibilityService : AccessibilityService() {
             Notifier.hide(this)
             RecTileService.refresh(this)
         }
+    }
+
+    private fun fixPhoneName(ctx: android.content.Context, uri: Uri, stamp: String, start: Long, dur: Long) {
+        Thread {
+            var who: String? = null
+            for (i in 0 until 5) {               // 通話紀錄有時會晚幾秒才寫入
+                Thread.sleep(2000)
+                who = PhoneInfo.lookup(ctx, start)
+                if (who != null) break
+            }
+            h.post {
+                if (who == null) {
+                    RecLog.i(ctx, if (PhoneInfo.canRead(ctx)) "⚠ 通話紀錄裡找不到這通電話，檔名沒有對方名字"
+                    else "⚠ 沒有「通話紀錄」權限，電話錄音的檔名不會有對方名字或號碼")
+                } else if (Prefs.shouldRecord(ctx, who) == false) {
+                    Storage.delete(ctx, uri)
+                    RecLog.i(ctx, "依名單設定刪除：電話 · $who")
+                    return@post
+                } else {
+                    try {
+                        Storage.rename(ctx, uri, Storage.safe("${CallState.labelOf(CallState.PHONE)}_${who}_$stamp") + ".m4a")
+                        RecLog.i(ctx, "電話錄音已改名：電話 · $who")
+                    } catch (e: Exception) {
+                        RecLog.i(ctx, "⚠ 電話錄音改名失敗：${e.message}")
+                    }
+                }
+                if (Prefs.doneNotify(ctx)) Notifier.showDone(ctx, "${appWho(CallState.PHONE, who)} · ${fmtDur(dur)}", uri)
+            }
+        }.start()
     }
 
     /** 藍芽／一般各自目前設定的音源（藍芽沒設定時跟一般相同） */
