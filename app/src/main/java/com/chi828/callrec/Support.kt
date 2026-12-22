@@ -104,9 +104,25 @@ object Prefs {
     fun theme(c: Context) = sp(c).getInt("theme", 0).coerceIn(0, 2)
     fun setTheme(c: Context, v: Int) = sp(c).edit().putInt("theme", v).apply()
 
-    /** 配色：0 LINE 綠、1 跟隨桌布（Material You） */
-    val PALETTES: List<String> = listOf("LINE 綠", "跟隨桌布")
-    fun palette(c: Context) = sp(c).getInt("palette", 0).coerceIn(0, 1)
+    /** 配色：名稱與主色；顏色是 null 的是「跟隨桌布」（Material You） */
+    val PALETTE_COLORS: List<Pair<String, String?>> = listOf(
+        "LINE 綠" to "#06C755",
+        "跟隨桌布" to null,
+        "海洋藍" to "#1E88E5",
+        "天空青" to "#00A5BF",
+        "薄荷綠" to "#1FA392",
+        "森林綠" to "#2E7D32",
+        "薰衣草紫" to "#7E57C2",
+        "葡萄紫" to "#8E24AA",
+        "櫻花粉" to "#E8537F",
+        "珊瑚紅" to "#F0605A",
+        "夕陽橘" to "#F57C00",
+        "琥珀金" to "#C98A00",
+        "酒紅" to "#AD1457",
+        "石墨灰" to "#546E7A",
+    )
+    val PALETTES: List<String> get() = PALETTE_COLORS.map { it.first }
+    fun palette(c: Context) = sp(c).getInt("palette", 0).coerceIn(0, PALETTE_COLORS.size - 1)
     fun setPalette(c: Context, v: Int) = sp(c).edit().putInt("palette", v).apply()
 
     /** 設定精靈是否完成過 */

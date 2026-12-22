@@ -30,9 +30,34 @@ object Ui {
     val CARD = Color.parseColor("#1A808080")
 
     fun init(c: Context) {
-        GREEN = if (Prefs.palette(c) == 1) {
-            try { c.getColor(android.R.color.system_accent1_500) } catch (_: Exception) { LINE_GREEN }
-        } else LINE_GREEN
+        GREEN = paletteColor(c, Prefs.palette(c))
+    }
+
+    /** 第 i 個配色的主色 */
+    fun paletteColor(c: Context, i: Int): Int {
+        val hex = Prefs.PALETTE_COLORS.getOrNull(i)?.second
+        if (hex != null) return Color.parseColor(hex)
+        return try { c.getColor(android.R.color.system_accent1_500) } catch (_: Exception) { LINE_GREEN }
+    }
+
+    /** 把顏色調暗（factor 0～1，越小越暗） */
+    fun shade(color: Int, factor: Float): Int = Color.rgb(
+        (Color.red(color) * factor).toInt().coerceIn(0, 255),
+        (Color.green(color) * factor).toInt().coerceIn(0, 255),
+        (Color.blue(color) * factor).toInt().coerceIn(0, 255),
+    )
+
+    /** 狀態卡用的斜向漸層 */
+    fun gradient(c: Context, color: Int, radiusDp: Int = 22) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR, intArrayOf(color, shade(color, 0.72f))
+    ).apply { cornerRadius = dp(c, radiusDp).toFloat() }
+
+    /** 開關用主色 */
+    fun styleSwitch(c: Context, sw: android.widget.CompoundButton) {
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        val sSwitch = sw as? android.widget.Switch ?: return
+        sSwitch.thumbTintList = ColorStateList(states, intArrayOf(Color.WHITE, if (isDark(c)) Color.parseColor("#9AA09A") else Color.WHITE))
+        sSwitch.trackTintList = ColorStateList(states, intArrayOf(GREEN, if (isDark(c)) Color.parseColor("#3A3F3A") else Color.parseColor("#C9CEC9")))
     }
 
     fun isDark(c: Context) =
@@ -55,7 +80,7 @@ object Ui {
     }
 
     fun cardBg(c: Context) = GradientDrawable().apply {
-        cornerRadius = dp(c, 16).toFloat()
+        cornerRadius = dp(c, 18).toFloat()
         setColor(surface(c))
         setStroke(dp(c, 1).coerceAtLeast(1), border(c))
     }
@@ -168,10 +193,14 @@ object Ui {
         mid.addView(t)
         mid.addView(s)
         row.addView(mid)
+        // 右邊的值：最多佔 40% 寬、一行，太長用「…」，不會把標題擠成一字一行
         val value = TextView(c).apply {
             textSize = 13.5f
             setTextColor(muted(c))
             gravity = Gravity.END
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = (c.resources.displayMetrics.widthPixels * 0.4f).toInt()
             setPadding(dp(c, 8), 0, 0, 0)
         }
         row.addView(value)

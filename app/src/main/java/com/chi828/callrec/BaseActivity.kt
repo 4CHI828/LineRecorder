@@ -30,6 +30,7 @@ open class BaseActivity : Activity() {
         const val TAB_SETTINGS = 3
         private const val MENU_SMALLER = 9001
         private const val MENU_BIGGER = 9002
+        private const val MENU_LOG = 9003
 
         private val TABS = listOf(
             Triple(R.drawable.ic_home, "首頁", MainActivity::class.java),
@@ -53,6 +54,18 @@ open class BaseActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.decorView.setBackgroundColor(Ui.pageBg(this))
         window.navigationBarColor = Ui.surface(this)
+        // 標題列和狀態列跟頁面同色，看起來是一整片
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Ui.pageBg(this)
+        actionBar?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Ui.pageBg(this)))
+        actionBar?.elevation = 0f
+        try {
+            val light = !Ui.isDark(this)
+            val flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (light) flags else 0, flags)
+        } catch (_: Exception) {
+        }
     }
 
     /** 放入畫面內容；分頁畫面會在下面加上播放列和分頁列 */
@@ -124,12 +137,19 @@ open class BaseActivity : Activity() {
     protected fun dp(v: Int) = Ui.dp(this, v)
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, MENU_SMALLER, 0, "A−").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        menu.add(0, MENU_BIGGER, 1, "A+").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        // 運作紀錄（在 A− 前面；紀錄頁本身不顯示）
+        if (this !is LogActivity) {
+            menu.add(0, MENU_LOG, 0, "運作紀錄")
+                .setIcon(Ui.drawable(this, R.drawable.ic_list, Ui.text(this), 24))
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        }
+        menu.add(0, MENU_SMALLER, 1, "A−").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        menu.add(0, MENU_BIGGER, 2, "A+").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
+        MENU_LOG -> { startActivity(Intent(this, LogActivity::class.java)); true }
         MENU_SMALLER -> { changeFont(-1); true }
         MENU_BIGGER -> { changeFont(1); true }
         else -> super.onOptionsItemSelected(item)

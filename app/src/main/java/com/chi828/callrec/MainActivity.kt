@@ -134,13 +134,23 @@ class MainActivity : BaseActivity() {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
         }
-        fun metric(label: String): TextView {
+        fun metric(label: String, iconRes: Int): TextView {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 background = Ui.cardBg(this@MainActivity)
                 setPadding(dp(10), dp(12), dp(10), dp(12))
             }
+            box.addView(android.widget.FrameLayout(this).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(Ui.tint(this@MainActivity))
+                }
+                addView(ImageView(this@MainActivity).apply {
+                    setImageDrawable(Ui.drawable(this@MainActivity, iconRes, Ui.GREEN, 18))
+                    scaleType = ImageView.ScaleType.CENTER
+                }, android.widget.FrameLayout.LayoutParams(-1, -1))
+            }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { bottomMargin = dp(6) })
             val v = TextView(this).apply {
                 textSize = 22f
                 setTypeface(typeface, Typeface.BOLD)
@@ -158,8 +168,8 @@ class MainActivity : BaseActivity() {
             nums.addView(box, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(5); marginStart = dp(5) })
             return v
         }
-        todayCount = metric("今天通數")
-        todayDur = metric("今天時長")
+        todayCount = metric("今天通數", R.drawable.ic_phone)
+        todayDur = metric("今天時長", R.drawable.ic_delay)
         root.addView(nums)
 
         // 有新版
@@ -220,7 +230,7 @@ class MainActivity : BaseActivity() {
                 2 -> Ui.RED to R.drawable.ic_record
                 else -> Ui.GREEN to R.drawable.ic_check
             }
-            statusCard.background = Ui.rounded(this, color, 20)
+            statusCard.background = Ui.gradient(this, color)
             statusIcon.setImageDrawable(Ui.drawable(this, icon, Color.WHITE, 14))
             levelRow.visibility = if (state == 2) View.VISIBLE else View.GONE
             pulse?.cancel()

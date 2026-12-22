@@ -85,11 +85,11 @@ class SettingsActivity : BaseActivity() {
             if (it) askPhonePerms()
         }
         choiceRow(rec, R.drawable.ic_source, "音源", Prefs.SOURCES.map { it.second },
-            { Prefs.SOURCES.indexOfFirst { s -> s.first == Prefs.source(this) }.coerceAtLeast(0) }) {
+            { Prefs.SOURCES.indexOfFirst { s -> s.first == Prefs.source(this) }.coerceAtLeast(0) }, sourceShort) {
             Prefs.setSource(this, Prefs.SOURCES[it].first)
         }
         choiceRow(rec, R.drawable.ic_bt, "藍芽耳機時的音源", listOf("跟一般相同") + Prefs.SOURCES.map { it.second },
-            { Prefs.SOURCES.indexOfFirst { s -> s.first == Prefs.btSource(this) } + 1 }) {
+            { Prefs.SOURCES.indexOfFirst { s -> s.first == Prefs.btSource(this) } + 1 }, listOf("跟一般相同") + sourceShort) {
             Prefs.setBtSource(this, if (it == 0) -1 else Prefs.SOURCES[it - 1].first)
         }
         switchRow(rec, R.drawable.ic_refresh, "錄不到聲音時自動換音源", "找到能用的會記住", { Prefs.autoFallback(this) }) { Prefs.setAutoFallback(this, it) }
@@ -97,7 +97,8 @@ class SettingsActivity : BaseActivity() {
             { Prefs.DELAYS.indexOf(Prefs.startDelayMs(this)).coerceAtLeast(0) }) {
             Prefs.setStartDelayMs(this, Prefs.DELAYS[it])
         }
-        choiceRow(rec, R.drawable.ic_tune, "錄音品質", Prefs.QUALITIES.map { it.label }, { Prefs.qualityIndex(this) }) {
+        choiceRow(rec, R.drawable.ic_tune, "錄音品質", Prefs.QUALITIES.map { it.label }, { Prefs.qualityIndex(this) },
+            Prefs.QUALITIES.map { it.label.substringBefore('（') }) {
             Prefs.setQualityIndex(this, it)
         }
 
@@ -119,10 +120,7 @@ class SettingsActivity : BaseActivity() {
         }
 
         val look = group("外觀")
-        choiceRow(look, R.drawable.ic_palette, "配色", Prefs.PALETTES, { Prefs.palette(this) }) {
-            Prefs.setPalette(this, it)
-            recreate()
-        }
+        actionRow(look, R.drawable.ic_palette, "配色", null, { Prefs.PALETTES[Prefs.palette(this)] }) { pickPalette() }
         choiceRow(look, R.drawable.ic_moon, "深色模式", Prefs.THEMES, { Prefs.theme(this) }) {
             Prefs.setTheme(this, it)
             applyTheme(it)
@@ -156,6 +154,10 @@ class SettingsActivity : BaseActivity() {
         root.addView(Ui.note(this, "錄音檔位置：內部儲存空間 / ${Storage.REL.trimEnd('/')}").apply { setPadding(dp(6), dp(12), 0, 0) })
     }
 
+    /** 音源的短名稱：「VOICE_RECOGNITION（語音辨識）」→「語音辨識」 */
+    private val sourceShort: List<String>
+        get() = Prefs.SOURCES.map { it.second.substringAfter('（', it.second).removeSuffix("）") }
+
     private fun group(title: String): LinearLayout {
         root.addView(Ui.section(this, title))
         val card = Ui.card(this).apply {
@@ -180,7 +182,11 @@ class SettingsActivity : BaseActivity() {
         return row
     }
 
-    private fun choiceRow(card: LinearLayout, icon: Int, title: String, options: List<String>, selected: () -> Int, onPick: (Int) -> Unit) {
+    /** short：右邊顯示用的短名稱（選單裡還是顯示完整名稱） */
+    private fun choiceRow(
+        card: LinearLayout, icon: Int, title: String, options: List<String>, selected: () -> Int,
+        short: List<String>? = null, onPick: (Int) -> Unit,
+    ) {
         val (row, _, valueView) = Ui.settingRow(this, icon, title, null)
         row.addView(Ui.icon(this, R.drawable.ic_chevron, Ui.muted(this), 18))
         row.setOnClickListener {
@@ -194,7 +200,7 @@ class SettingsActivity : BaseActivity() {
                 .setNegativeButton("取消", null)
                 .show()
         }
-        refreshers += { valueView.text = options.getOrElse(selected()) { "" } }
+        refreshers += { valueView.text = (short ?: options).getOrElse(selected()) { "" } }
         addToCard(card, row)
     }
 
@@ -202,6 +208,7 @@ class SettingsActivity : BaseActivity() {
         val (row, _, valueView) = Ui.settingRow(this, icon, title, sub)
         valueView.visibility = View.GONE
         val sw = Switch(this)
+        Ui.styleSwitch(this, sw)
         row.addView(sw)
         var binding = false
         sw.setOnCheckedChangeListener { _, v -> if (!binding) { set(v); refresh() } }
@@ -230,6 +237,70 @@ class SettingsActivity : BaseActivity() {
         } catch (e: Exception) {
             Toast.makeText(this, "無法切換：${e.message}", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /** 配色選擇：一格一個色塊，選好馬上套用 */
+    private fun pickPalette() {
+        val grid = android.widget.GridLayout(this).apply {
+            columnCount = 4
+            setPadding(dp(12), dp(12), dp(12), dp(4))
+        }
+        var dlg: AlertDialog? = null
+        val cur = Prefs.palette(this)
+        Prefs.PALETTE_COLORS.forEachIndexed { i, (name, hex) ->
+            val color = Ui.paletteColor(this, i)
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                isClickable = true
+                setOnClickListener {
+                    dlg?.dismiss()
+                    if (i != cur) {
+                        Prefs.setPalette(this@SettingsActivity, i)
+                        recreate()
+                    }
+                }
+            }
+            val dot = android.widget.FrameLayout(this).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    if (hex == null) {
+                        // 跟隨桌布：用三種桌布色做成漸層
+                        colors = intArrayOf(
+                            color,
+                            try { getColor(android.R.color.system_accent2_400) } catch (_: Exception) { color },
+                            try { getColor(android.R.color.system_accent3_400) } catch (_: Exception) { color },
+                        )
+                        gradientType = android.graphics.drawable.GradientDrawable.SWEEP_GRADIENT
+                    } else setColor(color)
+                    if (i == cur) setStroke(dp(3), Ui.text(this@SettingsActivity))
+                }
+            }
+            if (i == cur) {
+                dot.addView(android.widget.ImageView(this).apply {
+                    setImageDrawable(Ui.drawable(this@SettingsActivity, R.drawable.ic_check, android.graphics.Color.WHITE, 24))
+                    scaleType = android.widget.ImageView.ScaleType.CENTER
+                }, android.widget.FrameLayout.LayoutParams(-1, -1))
+            }
+            cell.addView(dot, LinearLayout.LayoutParams(dp(46), dp(46)))
+            cell.addView(TextView(this).apply {
+                text = name
+                textSize = 12f
+                gravity = android.view.Gravity.CENTER
+                setTextColor(if (i == cur) Ui.text(this@SettingsActivity) else Ui.muted(this@SettingsActivity))
+                setPadding(0, dp(4), 0, 0)
+            })
+            grid.addView(cell, android.widget.GridLayout.LayoutParams().apply {
+                width = 0
+                columnSpec = android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f)
+            })
+        }
+        dlg = AlertDialog.Builder(this)
+            .setTitle("配色")
+            .setView(ScrollView(this).apply { addView(grid) })
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun editContacts() {
