@@ -319,17 +319,70 @@ object CallState {
     @Volatile var fgAppTime = 0L
     @Volatile var callerName: String? = null
     @Volatile var phoneCaller: String? = null           // 普通電話的對方名字／號碼
+    @Volatile var screenCaller: String? = null          // 從通話畫面讀到的對方名字
+    @Volatile var screenCallerPkg: String? = null
+    @Volatile var lastNotifDebug: String? = null        // 最近一則通話通知的內容（抓不到名字時寫進紀錄）
     @Volatile var listener: (() -> Unit)? = null
 
     fun changed() { listener?.invoke() }
 
     /** 這個通話軟體目前抓到的對方名字 */
-    fun callerFor(app: String?): String? = if (app == PHONE) phoneCaller else if (app != null) callerName else null
+    fun callerFor(app: String?): String? = when {
+        app == null -> null
+        app == PHONE -> phoneCaller
+        else -> callerName ?: screenCaller?.takeIf { screenCallerPkg == app }
+    }
+
+    fun clearCaller() {
+        callerName = null
+        screenCaller = null
+        screenCallerPkg = null
+        lastNotifDebug = null
+    }
+
+    /** 這些字出現在文字裡，就不是人名（按鈕、狀態、App 名稱…） */
+    private val GENERIC = listOf(
+        "通話", "通话", "語音", "语音", "视讯", "視訊", "視頻", "靜音", "静音", "擴音", "免持", "喇叭", "結束", "掛斷", "挂断",
+        "撥號", "撥打", "拨打", "正在", "連線", "連接", "连接", "響鈴", "振鈴", "加密", "鍵盤", "键盘", "新增", "加入", "相機",
+        "鏡頭", "分享", "訊息", "消息", "返回", "最小化", "藍牙", "藍芽", "耳機", "聽筒", "邀請", "未接", "來電", "拒絕", "接聽",
+        "calling", "ringing", "connecting", "call", "mute", "speaker", "video", "camera", "audio", "encrypted",
+        "end-to-end", "message", "bluetooth", "decline", "answer", "invite", "facebook", "http",
+    )
+    private val TIMER = Regex("^[0-9:：.\\s]+$")
+
+    /** 看起來像對方名字嗎 */
+    fun isNameLike(s: String?): Boolean {
+        val t = s?.trim() ?: return false
+        if (t.isEmpty() || t.length > 40) return false
+        if (TIMER.matches(t)) return false
+        if (APPS.values.any { it.equals(t, ignoreCase = true) }) return false
+        val low = t.lowercase()
+        return GENERIC.none { low.contains(it) }
+    }
+
+    /** 從通話通知找對方名字：通話人資料 → 標題 → 內文（都要像人名才用） */
+    fun callerFromNotification(n: Notification): String? {
+        val ex = n.extras ?: return null
+        val person = try {
+            @Suppress("DEPRECATION")
+            ex.getParcelable<android.app.Person>(Notification.EXTRA_CALL_PERSON)?.name?.toString()?.trim()
+        } catch (_: Exception) {
+            null
+        }
+        if (isNameLike(person)) return person
+        val title = titleOf(n)
+        if (isNameLike(title)) return title
+        val text = ex.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+        if (text != null && text.length <= 30 && isNameLike(text)) return text
+        return null
+    }
 
     fun noteCallNotif(pkg: String, n: Notification) {
         lastCallNotifPkg = pkg
         callNotifTime = System.currentTimeMillis()
-        titleOf(n)?.let { callerName = it }
+        val text = n.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        lastNotifDebug = "${labelOf(pkg)}「${titleOf(n) ?: ""}｜${text.take(40)}」"
+        callerFromNotification(n)?.let { callerName = it }
     }
 
     /** 判斷目前這通是哪個軟體打的；看不出來回傳 null */

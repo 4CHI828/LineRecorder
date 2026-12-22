@@ -19,6 +19,7 @@ import android.os.ParcelFileDescriptor
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -87,6 +88,8 @@ class RecorderAccessibilityService : AccessibilityService() {
     private var wasComm = false
     private var commStartAt = 0L
     private var callAppSeen = false
+    private var lastScreenScan = 0L
+    private var lastScreenDebug = ""
     private val triedSources = mutableSetOf<Int>()
     private var overlay: TextView? = null
 
@@ -138,8 +141,11 @@ class RecorderAccessibilityService : AccessibilityService() {
         } else {
             CallState.fgApp = pkg
             CallState.fgAppTime = System.currentTimeMillis()
+            if (::am.isInitialized) scanCallScreen(pkg)
         }
-        if (::am.isInitialized) evaluate("${CallState.labelOf(pkg)} 畫面")
+        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && ::am.isInitialized) {
+            evaluate("${CallState.labelOf(pkg)} 畫面")
+        }
     }
 
     override fun onInterrupt() {}
@@ -165,6 +171,37 @@ class RecorderAccessibilityService : AccessibilityService() {
         instance = null
         RecTileService.refresh(this)
         RecLog.i(this, "⚠ $reason（之後的通話不會錄，請回 App 檢查）")
+    }
+
+    /**
+     * 通知裡沒有對方名字時，從通話畫面讀：只在網路通話中、只讀該通話軟體的畫面，
+     * 跳過按鈕、計時器、狀態文字，取第一個像人名的文字。
+     */
+    private fun scanCallScreen(pkg: String) {
+        if (CallState.callerName != null) return
+        if (CallState.screenCaller != null && CallState.screenCallerPkg == pkg) return
+        val now = System.currentTimeMillis()
+        if (now - lastScreenScan < 1500) return
+        if (!isComm()) return
+        lastScreenScan = now
+        val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return
+        if (root.packageName?.toString() != pkg) return
+        val texts = ArrayList<String>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 400 && texts.size < 25) {
+            val node = queue.removeFirst()
+            visited++
+            val t = node.text?.toString()?.trim()
+            if (!t.isNullOrEmpty() && t !in texts) texts += t
+            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
+        }
+        lastScreenDebug = texts.take(8).joinToString("／") { it.take(20) }
+        val name = texts.firstOrNull { CallState.isNameLike(it) } ?: return
+        CallState.screenCaller = name
+        CallState.screenCallerPkg = pkg
+        RecLog.d(this, "從 ${CallState.labelOf(pkg)} 通話畫面讀到對方名字：$name")
     }
 
     // ───────────── 通話判斷 ─────────────
@@ -468,6 +505,9 @@ class RecorderAccessibilityService : AccessibilityService() {
                     if (currentBt) Prefs.setBtSource(this, currentSource) else Prefs.setSource(this, currentSource)
                     RecLog.i(this, "已把${if (currentBt) "藍芽耳機時的" else "預設"}音源改成 ${Prefs.sourceName(currentSource)}")
                 }
+                if (currentApp != null && currentApp != CallState.PHONE && caller == null && !isManual) {
+                    RecLog.i(this, "⚠ 沒抓到對方名字（${CallState.labelOf(currentApp)}）— 通知：${CallState.lastNotifDebug ?: "沒有通話通知"}；畫面：${lastScreenDebug.ifEmpty { "沒讀到" }}")
+                }
                 val ctx = applicationContext
                 val phoneNoName = currentApp == CallState.PHONE && caller == null && !isManual
                 if (phoneNoName) {
@@ -481,7 +521,8 @@ class RecorderAccessibilityService : AccessibilityService() {
         }
         notCommSince = 0L
         if (!keepUi) {
-            if (currentApp == CallState.PHONE) CallState.phoneCaller = null else CallState.callerName = null
+            if (currentApp == CallState.PHONE) CallState.phoneCaller = null else CallState.clearCaller()
+            lastScreenDebug = ""
             isManual = false
             hideOverlay()
             Notifier.hide(this)

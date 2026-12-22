@@ -1,4 +1,4 @@
-# LINE錄音-奇奇828（v1.2.1）
+# LINE錄音-奇奇828（v1.2.2）
 
 小米 17／Android 17（不需 Root）自動錄 LINE 通話的 App。
 

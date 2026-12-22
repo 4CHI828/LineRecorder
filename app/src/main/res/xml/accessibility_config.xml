@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeWindowStateChanged|typeNotificationStateChanged"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeNotificationStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:canRetrieveWindowContent="false"
+    android:canRetrieveWindowContent="true"
     android:description="@string/acc_desc"
-    android:notificationTimeout="200"
+    android:notificationTimeout="300"
+    android:packageNames="jp.naver.line.android,com.whatsapp,com.whatsapp.w4b,com.facebook.orca,com.facebook.mlite,com.instagram.android,org.telegram.messenger,org.telegram.messenger.web,com.tencent.mm,com.discord,com.skype.raider,com.viber.voip,com.kakao.talk,org.thoughtcrime.securesms,us.zoom.videomeetings,com.google.android.apps.tachyon,com.microsoft.teams,com.android.incallui,com.android.contacts,com.google.android.dialer,com.android.dialer,com.android.server.telecom,com.android.phone,com.samsung.android.incallui"
     android:settingsActivity="com.chi828.callrec.MainActivity" />
