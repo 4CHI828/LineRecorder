@@ -114,9 +114,9 @@ class LogActivity : BaseActivity() {
         fun btn(t: String, color: Int, action: () -> Unit) = Ui.button(this, t, color) { action() }.apply {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4); marginStart = dp(4) }
         }
-        bottom.addView(btn("🔄 重新整理", Ui.GRAY) { load() })
-        bottom.addView(btn("📤 分享", Ui.BLUE) { share() })
-        bottom.addView(btn("🗑 清除", Ui.RED) { confirmClear() })
+        bottom.addView(btn("重新整理", Ui.GRAY) { load() })
+        bottom.addView(btn("分享", Ui.BLUE) { share() })
+        bottom.addView(btn("清除", Ui.RED) { confirmClear() })
         root.addView(bottom)
 
         setContentView(root)
@@ -127,7 +127,6 @@ class LogActivity : BaseActivity() {
         load()
     }
 
-    private fun dp(v: Int) = Ui.dp(this, v)
 
     private fun load() {
         modeBtns.forEachIndexed { i, b -> Ui.tint(b, if (i == mode) Ui.GREEN else Ui.GRAY) }

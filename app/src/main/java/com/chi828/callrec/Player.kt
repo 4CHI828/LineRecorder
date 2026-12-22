@@ -1,0 +1,354 @@
+package com.chi828.callrec
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+
+/**
+ * 全 App 共用一個播放器：切換分頁時繼續播放，每個分頁底部都有播放列。
+ */
+object PlayerHub {
+    private var player: MediaPlayer? = null
+    var rec: Storage.Rec? = null
+        private set
+    var title: String = ""
+        private set
+    var wave: FloatArray? = null
+        private set
+    private var silent: List<Pair<Long, Long>> = emptyList()
+    var skippedMs = 0L
+        private set
+
+    val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f)
+    var speedIdx = 0
+        private set
+
+    private val listeners = LinkedHashSet<() -> Unit>()
+    private val h = Handler(Looper.getMainLooper())
+
+    fun addListener(l: () -> Unit) { listeners += l }
+    fun removeListener(l: () -> Unit) { listeners -= l }
+    private fun changed() { listeners.toList().forEach { it() } }
+
+    val active: Boolean get() = player != null
+    val isPlaying: Boolean get() = try { player?.isPlaying == true } catch (_: Exception) { false }
+    val position: Int get() = try { player?.currentPosition ?: 0 } catch (_: Exception) { 0 }
+    val duration: Int get() = try { player?.duration ?: 0 } catch (_: Exception) { 0 }
+    fun isCurrent(uri: Uri) = rec?.uri == uri
+
+    fun play(c: Context, r: Storage.Rec, displayTitle: String) {
+        if (isCurrent(r.uri)) { toggle(); return }
+        stop()
+        val app = c.applicationContext
+        try {
+            val mp = MediaPlayer()
+            mp.setDataSource(app, r.uri)
+            mp.setOnCompletionListener {
+                try { it.seekTo(0) } catch (_: Exception) {}
+                changed()
+            }
+            mp.prepare()
+            mp.start()
+            player = mp
+            rec = r
+            title = displayTitle
+            skippedMs = 0L
+            wave = null
+            silent = emptyList()
+            applySpeed()
+        } catch (e: Exception) {
+            Toast.makeText(c, "無法播放：${e.message}", Toast.LENGTH_SHORT).show()
+            stop()
+            return
+        }
+        // 背景分析：聲波圖＋靜音段落
+        Thread {
+            val lv = Media.levels(app, r.uri)
+            h.post {
+                if (rec?.uri == r.uri && lv != null) {
+                    wave = Media.waveBins(lv)
+                    silent = Media.silentRanges(lv)
+                    changed()
+                }
+            }
+        }.start()
+        h.removeCallbacks(tick)
+        h.post(tick)
+        changed()
+    }
+
+    fun toggle() {
+        val p = player ?: return
+        try { if (p.isPlaying) p.pause() else p.start() } catch (_: Exception) {}
+        changed()
+    }
+
+    fun stop() {
+        h.removeCallbacks(tick)
+        try { player?.stop() } catch (_: Exception) {}
+        try { player?.release() } catch (_: Exception) {}
+        player = null
+        rec = null
+        wave = null
+        silent = emptyList()
+        changed()
+    }
+
+    fun seekTo(ms: Int) {
+        try { player?.seekTo(ms.coerceIn(0, duration)) } catch (_: Exception) {}
+        changed()
+    }
+
+    fun jump(deltaMs: Int) = seekTo(position + deltaMs)
+
+    fun cycleSpeed() {
+        speedIdx = (speedIdx + 1) % speeds.size
+        applySpeed()
+        changed()
+    }
+
+    fun speedLabel() = "${speeds[speedIdx].toString().removeSuffix(".0")}×"
+
+    private fun applySpeed() {
+        val p = player ?: return
+        try {
+            val wasPlaying = p.isPlaying
+            p.playbackParams = p.playbackParams.setSpeed(speeds[speedIdx])
+            if (!wasPlaying) p.pause()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 每 0.25 秒：跳過靜音、更新畫面 */
+    private val tick = object : Runnable {
+        override fun run() {
+            val p = player ?: return
+            try {
+                val ctxSkip = skipEnabled
+                if (ctxSkip && p.isPlaying) {
+                    val pos = p.currentPosition.toLong()
+                    val r = silent.firstOrNull { pos >= it.first && pos < it.second - 400 }
+                    if (r != null) {
+                        p.seekTo((r.second - 200).toInt())
+                        skippedMs += r.second - 200 - pos
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            changed()
+            h.postDelayed(this, 250)
+        }
+    }
+
+    /** 跳過靜音開關（由畫面設定，存在 Prefs） */
+    var skipEnabled = false
+
+    fun silentCount() = silent.size
+    fun silentTotalSec() = silent.sumOf { it.second - it.first } / 1000
+}
+
+/** 聲波圖：已播放的部分用主色，點一下或拖動就跳到那個位置 */
+class WaveView(c: Context) : View(c) {
+    var bins: FloatArray? = null
+        set(v) { field = v; invalidate() }
+    var progress = 0f
+        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
+    var onSeek: ((Float) -> Unit)? = null
+
+    private val played = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rest = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        played.color = Ui.GREEN
+        rest.color = Ui.border(context)
+        val w = width.toFloat()
+        val hgt = height.toFloat()
+        val b = bins
+        if (b == null || b.isEmpty()) {
+            // 還在分析：畫一條進度線
+            val y = hgt / 2
+            rect.set(0f, y - 2, w, y + 2); canvas.drawRoundRect(rect, 2f, 2f, rest)
+            rect.set(0f, y - 2, w * progress, y + 2); canvas.drawRoundRect(rect, 2f, 2f, played)
+            return
+        }
+        val n = b.size
+        val step = w / n
+        val bw = (step * 0.6f).coerceAtLeast(1.5f)
+        for (i in 0 until n) {
+            val bh = (hgt * b[i]).coerceAtLeast(3f)
+            val x = i * step + (step - bw) / 2
+            rect.set(x, (hgt - bh) / 2, x + bw, (hgt + bh) / 2)
+            canvas.drawRoundRect(rect, bw / 2, bw / 2, if ((i + 0.5f) / n <= progress) played else rest)
+        }
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                progress = (e.x / width.coerceAtLeast(1))
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                onSeek?.invoke((e.x / width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                performClick()
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+}
+
+/**
+ * 每個分頁底部的播放列。full = true 時多一排完整控制（錄音分頁用）。
+ */
+class PlayerBar(
+    private val act: BaseActivity,
+    private val full: Boolean,
+    private val onClip: ((Storage.Rec) -> Unit)? = null,
+) : LinearLayout(act) {
+
+    private val titleView = TextView(act)
+    private val timeView = TextView(act)
+    private val wave = WaveView(act)
+    private val playBtn = ImageButton(act)
+    private val speedView = TextView(act)
+    private var skipBtn: TextView? = null
+    private val listener: () -> Unit = { refresh() }
+
+    init {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(Ui.surface(act))
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        visibility = View.GONE
+
+        val top = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        playBtn.apply {
+            background = null
+            setPadding(0, 0, dp(6), 0)
+            setOnClickListener { PlayerHub.toggle() }
+        }
+        top.addView(playBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val mid = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        titleView.apply { textSize = 13.5f; maxLines = 1; setTypeface(typeface, Typeface.BOLD); setTextColor(Ui.text(act)) }
+        timeView.apply { textSize = 11.5f; setTextColor(Ui.muted(act)) }
+        mid.addView(titleView)
+        mid.addView(timeView)
+        top.addView(mid)
+        speedView.apply {
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Ui.GREEN)
+            setPadding(dp(10), dp(8), dp(6), dp(8))
+            setOnClickListener { PlayerHub.cycleSpeed() }
+        }
+        top.addView(speedView)
+        top.addView(iconBtn(R.drawable.ic_close) { PlayerHub.stop() })
+        addView(top)
+
+        wave.onSeek = { f -> PlayerHub.seekTo((PlayerHub.duration * f).toInt()) }
+        addView(wave, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(4) })
+
+        if (full) {
+            val ctl = LinearLayout(act).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            ctl.addView(iconBtn(R.drawable.ic_rewind) { PlayerHub.jump(-10_000) }, weighted())
+            ctl.addView(iconBtn(R.drawable.ic_forward) { PlayerHub.jump(10_000) }, weighted())
+            val sk = TextView(act).apply {
+                gravity = Gravity.CENTER
+                textSize = 12.5f
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                setOnClickListener { toggleSkip() }
+            }
+            skipBtn = sk
+            ctl.addView(sk, weighted(1.6f))
+            if (onClip != null) ctl.addView(iconBtn(R.drawable.ic_cut) { PlayerHub.rec?.let { onClip?.invoke(it) } }, weighted())
+            ctl.addView(iconBtn(R.drawable.ic_stop) { PlayerHub.stop() }, weighted())
+            addView(ctl, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+        }
+        PlayerHub.skipEnabled = Prefs.skipSilence(act)
+    }
+
+    private fun dp(v: Int) = Ui.dp(act, v)
+    private fun weighted(w: Float = 1f) = LinearLayout.LayoutParams(0, dp(40), w)
+
+    private fun iconBtn(res: Int, onClick: () -> Unit) = ImageButton(act).apply {
+        setImageDrawable(Ui.drawable(act, res, Ui.muted(act), 22))
+        val ta = act.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackgroundBorderless))
+        background = ta.getDrawable(0)
+        ta.recycle()
+        setOnClickListener { onClick() }
+    }
+
+    private fun toggleSkip() {
+        val on = !Prefs.skipSilence(act)
+        Prefs.setSkipSilence(act, on)
+        PlayerHub.skipEnabled = on
+        val msg = if (on) {
+            if (PlayerHub.silentCount() > 0) "會跳過 ${PlayerHub.silentCount()} 段靜音（共 ${PlayerHub.silentTotalSec()} 秒）"
+            else "播放時會自動跳過超過 1.5 秒的靜音"
+        } else "不跳過靜音"
+        Toast.makeText(act, msg, Toast.LENGTH_SHORT).show()
+        refresh()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        PlayerHub.addListener(listener)
+        refresh()
+    }
+
+    override fun onDetachedFromWindow() {
+        PlayerHub.removeListener(listener)
+        super.onDetachedFromWindow()
+    }
+
+    fun refresh() {
+        if (!PlayerHub.active) {
+            visibility = View.GONE
+            return
+        }
+        visibility = View.VISIBLE
+        val pos = PlayerHub.position
+        val dur = PlayerHub.duration
+        titleView.text = PlayerHub.title
+        val skipped = if (PlayerHub.skippedMs >= 1000) "・已跳過 ${PlayerHub.skippedMs / 1000} 秒靜音" else ""
+        timeView.text = "${fmtDur(pos.toLong())} / ${fmtDur(dur.toLong())}$skipped"
+        playBtn.setImageDrawable(
+            Ui.drawable(act, if (PlayerHub.isPlaying) R.drawable.ic_pause else R.drawable.ic_play, Ui.GREEN, 30)
+        )
+        speedView.text = PlayerHub.speedLabel()
+        wave.bins = PlayerHub.wave
+        wave.progress = if (dur > 0) pos.toFloat() / dur else 0f
+        skipBtn?.let {
+            val on = Prefs.skipSilence(act)
+            it.text = if (on) "跳過靜音：開" else "跳過靜音：關"
+            it.setTextColor(if (on) Ui.GREEN else Ui.muted(act))
+        }
+    }
+}

@@ -42,6 +42,9 @@ class RecorderAccessibilityService : AccessibilityService() {
 
         @Volatile var instance: RecorderAccessibilityService? = null
         val isRecording: Boolean get() = instance?.recorder != null
+        /** 最近的音量（0～32767），首頁即時音量條用 */
+        val level: Int get() = instance?.let { if (it.recorder != null) it.lastAmp else 0 } ?: 0
+        val route: String get() = instance?.currentRoute ?: ""
         val elapsedMs: Long get() = instance?.let { if (it.recorder != null) System.currentTimeMillis() - it.recStart else 0L } ?: 0L
         val currentWho: String? get() = instance?.let {
             if (it.recorder == null) null
@@ -79,6 +82,8 @@ class RecorderAccessibilityService : AccessibilityService() {
     private var currentBt = false
     internal var recStart = 0L
     private var maxAmp = 0
+    @Volatile internal var lastAmp = 0
+    internal var currentRoute = ""
     private var heardSound = false
     private var silentWarned = false
     private var startPending = false
@@ -425,6 +430,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         maxAmp = 0
         val whoText = if (manual && app == null) MANUAL_LABEL else appWho(app, who)
         val route = if (::am.isInitialized) routeName() else "未知"
+        currentRoute = route
         RecLog.i(this, "🔴 開始錄音：$whoText · ${Prefs.sourceName(src)} · $route")
         showOverlay()
         if (Prefs.notify(this)) Notifier.show(this, whoText)
@@ -441,6 +447,7 @@ class RecorderAccessibilityService : AccessibilityService() {
             val amp = try { r.maxAmplitude } catch (_: Exception) { 0 }
             if (amp > 0) heardSound = true
             if (amp > maxAmp) maxAmp = amp
+            lastAmp = amp
             if (currentApp != null && currentCaller == null) CallState.callerFor(currentApp)?.let { currentCaller = it }
             val el = System.currentTimeMillis() - recStart
             if (!heardSound && el >= 5000 && Prefs.autoFallback(svc)) {
@@ -458,7 +465,7 @@ class RecorderAccessibilityService : AccessibilityService() {
                 }
             }
             overlay?.text = "● 錄音中 ${fmtDur(el)}"
-            h.postDelayed(this, 500)
+            h.postDelayed(this, 250)
         }
     }
 

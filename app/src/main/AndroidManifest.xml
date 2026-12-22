@@ -41,7 +41,8 @@
     <application
         android:name=".CallRecApp"
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
@@ -58,9 +59,11 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
             </intent-filter>
         </activity>
-        <activity android:name=".RecordingsActivity" android:label="錄音清單" android:exported="false" />
+        <activity android:name=".RecordingsActivity" android:label="錄音" android:exported="false" />
         <activity android:name=".LogActivity" android:label="運作紀錄" android:exported="false" />
         <activity android:name=".StatsActivity" android:label="統計" android:exported="false" />
+        <activity android:name=".SettingsActivity" android:label="設定" android:exported="false" />
+        <activity android:name=".SetupActivity" android:label="設定精靈" android:exported="false" />
 
         <service
             android:name=".RecorderAccessibilityService"

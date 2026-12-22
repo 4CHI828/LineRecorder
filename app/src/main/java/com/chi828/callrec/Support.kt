@@ -104,6 +104,19 @@ object Prefs {
     fun theme(c: Context) = sp(c).getInt("theme", 0).coerceIn(0, 2)
     fun setTheme(c: Context, v: Int) = sp(c).edit().putInt("theme", v).apply()
 
+    /** 配色：0 LINE 綠、1 跟隨桌布（Material You） */
+    val PALETTES: List<String> = listOf("LINE 綠", "跟隨桌布")
+    fun palette(c: Context) = sp(c).getInt("palette", 0).coerceIn(0, 1)
+    fun setPalette(c: Context, v: Int) = sp(c).edit().putInt("palette", v).apply()
+
+    /** 設定精靈是否完成過 */
+    fun setupDone(c: Context) = sp(c).getBoolean("setupDone", false)
+    fun setSetupDone(c: Context, v: Boolean) = sp(c).edit().putBoolean("setupDone", v).apply()
+
+    /** 播放時跳過靜音 */
+    fun skipSilence(c: Context) = sp(c).getBoolean("skipSilence", false)
+    fun setSkipSilence(c: Context, v: Boolean) = sp(c).edit().putBoolean("skipSilence", v).apply()
+
     /** 字體大小（A- / A+） */
     val FONT_SCALES: List<Float> = listOf(0.85f, 1.0f, 1.15f, 1.3f, 1.5f)
     fun fontIndex(c: Context) = sp(c).getInt("fontIdx", 1).coerceIn(0, FONT_SCALES.size - 1)
@@ -179,6 +192,41 @@ object Meta {
     fun setNote(c: Context, id: Long, text: String) {
         if (text.isBlank()) sp(c).edit().remove("n$id").apply() else sp(c).edit().putString("n$id", text.trim()).apply()
     }
+}
+
+/** 必要設定的檢查（首頁、設定精靈共用） */
+object Checks {
+    private fun granted(c: Context, p: String) = c.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    fun mic(c: Context) = granted(c, android.Manifest.permission.RECORD_AUDIO)
+    fun notifPerm(c: Context) = granted(c, android.Manifest.permission.POST_NOTIFICATIONS)
+    fun media(c: Context) = granted(c, android.Manifest.permission.READ_MEDIA_AUDIO)
+    fun callLog(c: Context) = granted(c, android.Manifest.permission.READ_CALL_LOG)
+    fun permissions(c: Context) = mic(c) && notifPerm(c) && (!Prefs.recordPhone(c) || callLog(c))
+
+    fun accessibilityOn(c: Context) = Access.enabled(c)
+    fun accessibilityRunning() = RecorderAccessibilityService.instance != null
+    fun accessibility(c: Context) = accessibilityOn(c) && accessibilityRunning()
+
+    fun notifListener(c: Context): Boolean = try {
+        c.getSystemService(android.app.NotificationManager::class.java)
+            .isNotificationListenerAccessGranted(android.content.ComponentName(c, LineNotificationListener::class.java))
+    } catch (_: Exception) {
+        false
+    }
+
+    fun battery(c: Context) =
+        c.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)
+
+    /** 能自動偵測的必要項目：(名稱, 是否完成) */
+    fun list(c: Context): List<Pair<String, Boolean>> = listOf(
+        "權限" to permissions(c),
+        "無障礙服務" to accessibility(c),
+        "通知存取" to notifListener(c),
+        "電池不最佳化" to battery(c),
+    )
+
+    fun missing(c: Context) = list(c).count { !it.second }
 }
 
 /** 無障礙服務有沒有在系統設定裡打開 */

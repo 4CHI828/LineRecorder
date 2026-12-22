@@ -17,6 +17,8 @@ import java.util.Locale
 /** 統計：通數、總時長、每天的通話量、各通話軟體、最常通話的人 */
 class StatsActivity : BaseActivity() {
 
+    override val tab = TAB_STATS
+
     private lateinit var body: LinearLayout
     private val rangeBtns = mutableListOf<Button>()
     private var rangeDays = 7                 // 0 = 全部
@@ -24,6 +26,7 @@ class StatsActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        title = "統計"
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(24))
@@ -39,7 +42,7 @@ class StatsActivity : BaseActivity() {
         root.addView(ranges)
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(body)
-        setContentView(ScrollView(this).apply { addView(root) })
+        setPage(ScrollView(this).apply { addView(root) })
         body.addView(Ui.note(this, "統計中…"))
     }
 
@@ -56,7 +59,6 @@ class StatsActivity : BaseActivity() {
         }.start()
     }
 
-    private fun dp(v: Int) = Ui.dp(this, v)
 
     private fun startOfDay(daysAgo: Int): Long = Calendar.getInstance().apply {
         add(Calendar.DAY_OF_YEAR, -daysAgo)
@@ -107,7 +109,7 @@ class StatsActivity : BaseActivity() {
         // 每天
         val dayCount = if (rangeDays == 0) 30 else rangeDays
         val dayCard = Ui.card(this)
-        dayCard.addView(Ui.title(this, if (rangeDays == 0) "📅 最近 30 天每天" else "📅 每天"))
+        dayCard.addView(Ui.title(this, if (rangeDays == 0) "最近 30 天每天" else "每天"))
         val dayFmt = SimpleDateFormat("M/d（E）", Locale.TAIWAN)
         val days = (dayCount - 1 downTo 0).map { ago ->
             val s = startOfDay(ago)
@@ -123,7 +125,7 @@ class StatsActivity : BaseActivity() {
 
         // 各通話軟體
         val appCard = Ui.card(this)
-        appCard.addView(Ui.title(this, "📱 通話軟體"))
+        appCard.addView(Ui.title(this, "通話軟體"))
         val byApp = recs.groupBy { appOf(it.name) }.mapValues { (_, v) -> v.size to v.sumOf { it.durationMs } }
             .entries.sortedByDescending { it.value.second }
         val maxApp = byApp.maxOf { it.value.second }.coerceAtLeast(1)
@@ -140,7 +142,7 @@ class StatsActivity : BaseActivity() {
             .take(10)
         if (who.isNotEmpty()) {
             val whoCard = Ui.card(this)
-            whoCard.addView(Ui.title(this, "👥 最常通話（依時長）"))
+            whoCard.addView(Ui.title(this, "最常通話（依時長）"))
             val maxWho = who.maxOf { it.value.second }.coerceAtLeast(1)
             who.forEachIndexed { i, e ->
                 whoCard.addView(bar("${i + 1}. ${e.key}", e.value.second.toFloat() / maxWho,
@@ -152,7 +154,7 @@ class StatsActivity : BaseActivity() {
 
     private fun metric(label: String, value: String): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = Ui.rounded(this@StatsActivity, Ui.CARD, 12)
+        background = Ui.cardBg(this@StatsActivity)
         setPadding(dp(12), dp(10), dp(12), dp(10))
         layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) }
         addView(TextView(this@StatsActivity).apply { text = label; textSize = 12.5f; alpha = 0.7f })

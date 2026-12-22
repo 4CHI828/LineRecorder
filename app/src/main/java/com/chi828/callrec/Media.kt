@@ -13,11 +13,13 @@ import kotlin.math.abs
 /** 錄音檔處理：找靜音段落、截取片段 */
 object Media {
 
-    /**
-     * 找出長於 minMs 的靜音段落，回傳 (開始毫秒, 結束毫秒)。
-     * 解碼整個檔案量每一小段的音量，門檻依這通的背景噪音自動調整。要在背景執行緒呼叫。
-     */
-    fun silentRanges(c: Context, uri: Uri, minMs: Long = 1500): List<Pair<Long, Long>> {
+    /** 一通錄音的音量資料：每一小段的時間（毫秒）與最大音量 */
+    class Levels(val times: LongArray, val peaks: IntArray) {
+        val durationMs: Long get() = if (times.isEmpty()) 0 else times.last()
+    }
+
+    /** 解碼整個檔案量每一小段的音量。要在背景執行緒呼叫 */
+    fun levels(c: Context, uri: Uri): Levels? {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         val times = ArrayList<Long>()
@@ -26,10 +28,10 @@ object Media {
             ex.setDataSource(c, uri, null)
             val track = (0 until ex.trackCount).firstOrNull {
                 ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: return emptyList()
+            } ?: return null
             ex.selectTrack(track)
             val fmt = ex.getTrackFormat(track)
-            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return emptyList()
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return null
             val dec = MediaCodec.createDecoderByType(mime)
             codec = dec
             dec.configure(fmt, null, null, 0)
@@ -77,20 +79,25 @@ object Media {
                 }
             }
         } catch (e: Exception) {
-            RecLog.d(c, "分析靜音失敗：${e.message}")
-            return emptyList()
+            RecLog.d(c, "分析音量失敗：${e.message}")
+            return null
         } finally {
             try { codec?.stop() } catch (_: Exception) {}
             try { codec?.release() } catch (_: Exception) {}
             try { ex.release() } catch (_: Exception) {}
         }
-        if (peaks.isEmpty()) return emptyList()
+        if (peaks.isEmpty()) return null
+        return Levels(times.toLongArray(), peaks.toIntArray())
+    }
 
-        // 門檻：背景噪音（最安靜的 10%）的 2.5 倍，限制在合理範圍
+    /** 長於 minMs 的靜音段落 (開始毫秒, 結束毫秒)；門檻依這通的背景噪音自動調整 */
+    fun silentRanges(lv: Levels, minMs: Long = 1500): List<Pair<Long, Long>> {
+        val peaks = lv.peaks
+        val times = lv.times
+        if (peaks.isEmpty()) return emptyList()
         val sorted = peaks.sorted()
         val floor = sorted[sorted.size / 10]
         val threshold = (floor * 2.5).toInt().coerceIn(300, 3000)
-
         val out = ArrayList<Pair<Long, Long>>()
         var start = -1L
         for (k in peaks.indices) {
@@ -104,6 +111,22 @@ object Media {
         }
         val last = times.last()
         if (start >= 0 && last - start >= minMs) out += start to last
+        return out
+    }
+
+    fun silentRanges(c: Context, uri: Uri, minMs: Long = 1500): List<Pair<Long, Long>> =
+        levels(c, uri)?.let { silentRanges(it, minMs) } ?: emptyList()
+
+    /** 聲波圖：分成 n 段，每段取最大音量，換算成 0～1 */
+    fun waveBins(lv: Levels, n: Int = 90): FloatArray {
+        val out = FloatArray(n)
+        val dur = lv.durationMs.coerceAtLeast(1)
+        for (k in lv.peaks.indices) {
+            val b = ((lv.times[k] * n) / (dur + 1)).toInt().coerceIn(0, n - 1)
+            if (lv.peaks[k] > out[b]) out[b] = lv.peaks[k].toFloat()
+        }
+        val max = out.maxOrNull()?.coerceAtLeast(1f) ?: 1f
+        for (i in out.indices) out[i] = (out[i] / max).coerceIn(0.04f, 1f)
         return out
     }
 
