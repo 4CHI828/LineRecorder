@@ -56,6 +56,8 @@ object Updater {
     }
 
     fun download(c: Context, rel: Release): Long {
+        // 清掉以前下載的安裝檔
+        try { c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.listFiles { f -> f.name.endsWith(".apk") }?.forEach { it.delete() } } catch (_: Exception) {}
         val req = DownloadManager.Request(Uri.parse(rel.apkUrl))
             .setTitle("通話錄音-奇奇828 v${rel.version}")
             .setMimeType(APK_MIME)

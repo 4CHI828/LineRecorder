@@ -69,6 +69,9 @@ class RecSession(
 
 /** 暫存資料夾：建立、合成 m4a、救回中斷的錄音 */
 object Vault {
+    /** 每存好一通就加 1，首頁用來知道要更新 */
+    @Volatile var saved = 0
+
     private fun root(c: Context) = File(c.noBackupFilesDir, "rec").apply { mkdirs() }
 
     /** 這次執行中建立的（正在錄或正在合成），救援時不能碰 */
@@ -222,6 +225,7 @@ object Vault {
                 val who = listOfNotNull(s.prefix, s.caller).joinToString(" · ")
                 RecLog.i(c, "✅ 救回中斷的錄音：$who · ${fmtDur(ms)}")
                 s.uri?.let { Notifier.showDone(c, "$who · ${fmtDur(ms)}", it, "救回一通中斷的錄音") }
+                saved++
                 WidgetProvider.refresh(c)
             } else if (ms == 0L) {
                 discard(c, s)

@@ -55,6 +55,7 @@ class ActionReceiver : BroadcastReceiver() {
                     if (PlayerHub.isCurrent(uri)) PlayerHub.stop()
                     Storage.delete(c, uri)
                     Meta.clear(c, id)
+                    Transcriber.delete(c, id)
                     cancel(c, nid)
                     RecLog.i(c, "從通知刪除了一通錄音")
                     WidgetProvider.refresh(c)

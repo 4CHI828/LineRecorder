@@ -33,6 +33,7 @@ class SettingsActivity : BaseActivity() {
 
     companion object {
         const val EXTRA_UPDATE = "update"
+        const val EXTRA_FAR = "far"
         private const val REQ_EXPORT = 31
         private const val REQ_IMPORT = 32
     }
@@ -57,6 +58,7 @@ class SettingsActivity : BaseActivity() {
         }
         setPage(ScrollView(this).apply { addView(root) })
         build()
+        if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_FAR, false) == true) farDialog()
         val wantUpdate = intent?.getBooleanExtra(EXTRA_UPDATE, false) == true
         checkUpdate(silent = !wantUpdate, confirm = wantUpdate)
     }

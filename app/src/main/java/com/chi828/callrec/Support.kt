@@ -580,7 +580,7 @@ object Storage {
         for (r in list(c)) {
             if (r.dateSec >= cutoff || Meta.starred(c, r.id)) continue
             try {
-                if (c.contentResolver.delete(r.uri, null, null) > 0) { n++; Meta.clear(c, r.id) }
+                if (c.contentResolver.delete(r.uri, null, null) > 0) { n++; Meta.clear(c, r.id); Transcriber.delete(c, r.id) }
             } catch (_: Exception) {
             }
         }

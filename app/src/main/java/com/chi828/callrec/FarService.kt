@@ -61,13 +61,24 @@ class FarService(private val base: Context) : Binder() {
     }
 
     /** 成功回傳空字串，失敗回傳原因 */
-    private fun attempt(f: () -> Unit): String = try {
-        f()
-        ""
-    } catch (e: Throwable) {
-        val t = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
-        "${t.javaClass.simpleName} ${t.message ?: ""}".trim()
+    private fun attempt(f: () -> Unit): String {
+        // 系統檢查權限時會看「誰在呼叫」。不清掉的話會查到我們的 App（沒有權限），而不是 shell
+        val token = clearCallingIdentity()
+        return try {
+            f()
+            ""
+        } catch (e: Throwable) {
+            val t = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
+            "${t.javaClass.simpleName} ${t.message ?: ""}".trim()
+        } finally {
+            restoreCallingIdentity(token)
+        }
     }
+
+    /** 失敗時寫進紀錄，看得出缺哪個權限 */
+    private fun perms(): String = listOf("MODIFY_AUDIO_ROUTING", "CAPTURE_AUDIO_OUTPUT", "CAPTURE_VOICE_COMMUNICATION_OUTPUT", "RECORD_AUDIO")
+        .filter { shell.checkCallingOrSelfPermission("android.permission.$it") != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        .joinToString("、").ifEmpty { "權限都有" }.let { if (it == "權限都有") it else "缺少 $it" }
 
     @Synchronized
     private fun arm() {
@@ -126,10 +137,10 @@ class FarService(private val base: Context) : Binder() {
         run?.finish()
         val p = policy!!
         val rec = p.javaClass.getMethod("createAudioRecordSink", Class.forName("android.media.audiopolicy.AudioMix"))
-            .invoke(p, mix) as? AudioRecord ?: throw IllegalStateException("無法建立擷取")
+            .invoke(p, mix) as? AudioRecord ?: throw IllegalStateException("無法建立擷取（uid ${Process.myUid()}，${perms()}）")
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             rec.release()
-            throw IllegalStateException("擷取沒有初始化")
+            throw IllegalStateException("擷取沒有初始化（uid ${Process.myUid()}，${perms()}）")
         }
         rec.startRecording()
         run = Capture(rec, pfd).also { it.start() }

@@ -281,7 +281,7 @@ class RecorderAccessibilityService : AccessibilityService() {
     }
 
     private fun evaluate(why: String) {
-        if (!::am.isInitialized) return
+        if (!::am.isInitialized || FarVoice.testing) return      // 測試音不是通話
         if (!Prefs.enabled(this)) {
             if (session != null && !isManual) stopRecording("已關閉自動錄音")
             return
@@ -370,13 +370,15 @@ class RecorderAccessibilityService : AccessibilityService() {
 
     private fun cancelInternal() {
         if (session == null) return
-        cancelledThisCall = !isManual
+        cancelledThisCall = isComm() || isCell()
         RecLog.i(this, "這通不要錄：已停止並刪除（${currentWho ?: ""}）")
         stopRecording("這通不要錄", discard = true)
     }
 
     private fun toggleManualInternal() {
         if (session != null) {
+            // 通話還沒掛斷：這通不要再自動開始，不然停了 1.5 秒後又會錄
+            cancelledThisCall = isComm() || isCell()
             stopRecording(if (isManual) "手動停止" else "從快速設定停止")
         } else {
             triedSources.clear()
@@ -456,6 +458,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         }
 
         session = ses
+        if (PlayerHub.isPlaying) PlayerHub.toggle()     // 正在播錄音時來電：暫停，免得錄進去
         ses.uri = Storage.create(this, ses.fileName)    // 先佔好位置；失敗的話錄完再建立
         ses.save()
         recStart = now
@@ -733,6 +736,7 @@ class RecorderAccessibilityService : AccessibilityService() {
                     Notifier.showDone(ctx, "$whoText · ${fmtDur(ms)}", uri)
                 }
                 Storage.cleanup(ctx)
+                Vault.saved++
                 WidgetProvider.refresh(ctx)
             }.start()
         }

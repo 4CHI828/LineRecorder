@@ -38,11 +38,15 @@ class MainActivity : BaseActivity() {
     private lateinit var recentBox: LinearLayout
     private lateinit var setupCard: LinearLayout
     private lateinit var setupText: TextView
+    private lateinit var farCard: LinearLayout
+    private lateinit var farText: TextView
+    private lateinit var farSub: TextView
     private lateinit var updateCard: LinearLayout
     private lateinit var updateText: TextView
 
     private val h = Handler(Looper.getMainLooper())
     private var lastState = -1
+    private var lastSaved = 0
     private var latest: Updater.Release? = null
 
     private val ticker = object : Runnable {
@@ -74,6 +78,9 @@ class MainActivity : BaseActivity() {
         lastState = -1
         refreshStats()
         refreshSetup()
+        FarVoice.onChange = { refreshFar() }
+        FarVoice.connect()
+        refreshFar()
         h.post(ticker)
         PlayerHub.addListener(playerListener)
     }
@@ -81,6 +88,7 @@ class MainActivity : BaseActivity() {
     override fun onPause() {
         super.onPause()
         h.removeCallbacks(ticker)
+        FarVoice.onChange = null
         PlayerHub.removeListener(playerListener)
     }
 
@@ -199,6 +207,23 @@ class MainActivity : BaseActivity() {
         setupCard.addView(sRow)
         root.addView(setupCard)
 
+        // Shizuku 狀態（有安裝或開了功能才顯示）
+        farCard = Ui.card(this).apply {
+            visibility = View.GONE
+            setOnClickListener { onFarClick() }
+        }
+        val fRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        fRow.addView(ImageView(this).apply { tag = "icon" }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) })
+        val fMid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        farText = TextView(this).apply { textSize = 14f }
+        farSub = TextView(this).apply { textSize = 12.5f; setTextColor(Ui.muted(this@MainActivity)) }
+        fMid.addView(farText)
+        fMid.addView(farSub)
+        fRow.addView(fMid, LinearLayout.LayoutParams(0, -2, 1f))
+        fRow.addView(Ui.icon(this, R.drawable.ic_chevron, Ui.muted(this), 20))
+        farCard.addView(fRow)
+        root.addView(farCard)
+
         // 最近錄音
         val recentHead = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
         recentHead.addView(Ui.section(this, "最近錄音"), LinearLayout.LayoutParams(0, -2, 1f))
@@ -248,6 +273,7 @@ class MainActivity : BaseActivity() {
             }
             if (state == 3) refreshStats()
         }
+        if (Vault.saved != lastSaved) { lastSaved = Vault.saved; refreshStats() }   // 掛斷後要幾秒才存好
         when (state) {
             0 -> { statusTitle.text = "已暫停"; statusSub.text = "自動錄音已關閉，到「設定」打開" }
             1 -> { statusTitle.text = "錄音服務沒有執行"; statusSub.text = "點這裡重新設定" }
@@ -365,6 +391,32 @@ class MainActivity : BaseActivity() {
             setupText.setTextColor(Ui.ORANGE)
             icon?.setImageDrawable(Ui.drawable(this, R.drawable.ic_warn, Ui.ORANGE, 22))
         }
+    }
+
+    private fun refreshFar() {
+        if (isFinishing || isDestroyed) return
+        val st = FarVoice.state(this)
+        if (st == FarVoice.State.NOT_INSTALLED && !Prefs.farVoice(this)) { farCard.visibility = View.GONE; return }
+        farCard.visibility = View.VISIBLE
+        val (title, sub, color) = when (st) {
+            FarVoice.State.READY -> Triple("Shizuku 執行中", "耳機通話會另外錄對方的聲音", Ui.GREEN)
+            FarVoice.State.CONNECTING -> Triple("Shizuku 執行中，正在連線…", "等幾秒就好", Ui.ORANGE)
+            FarVoice.State.FAILED -> Triple("Shizuku 執行中，但沒辦法錄對方", "點這裡看原因", Ui.RED)
+            FarVoice.State.OFF -> Triple("Shizuku 執行中，功能沒打開", "點這裡打開耳機通話錄對方", Ui.GRAY)
+            FarVoice.State.NO_PERMISSION -> Triple("Shizuku 執行中，還沒授權", "點這裡授權", Ui.ORANGE)
+            FarVoice.State.NOT_RUNNING -> Triple("Shizuku 沒有在執行", "用耳機時可能只錄得到自己，點這裡打開 Shizuku 啟動", Ui.RED)
+            FarVoice.State.NOT_INSTALLED -> Triple("找不到 Shizuku", "點這裡安裝", Ui.RED)
+        }
+        farText.text = title
+        farText.setTextColor(color)
+        farSub.text = sub
+        farCard.findViewWithTag<ImageView>("icon")?.setImageDrawable(
+            Ui.drawable(this, if (st == FarVoice.State.READY) R.drawable.ic_check else if (color == Ui.GRAY) R.drawable.ic_info else R.drawable.ic_warn, color, 22))
+    }
+
+    private fun onFarClick() {
+        val open = if (FarVoice.state(this) == FarVoice.State.NOT_RUNNING) packageManager.getLaunchIntentForPackage(FarVoice.SHIZUKU_PKG) else null
+        startActivity(open ?: Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_FAR, true))
     }
 
     private fun checkUpdate() {

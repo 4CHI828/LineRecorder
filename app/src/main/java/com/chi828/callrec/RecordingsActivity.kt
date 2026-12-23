@@ -282,7 +282,7 @@ class RecordingsActivity : BaseActivity() {
                 when {
                     selecting -> toggleSelect(rec)
                     // 點頭像：看跟這個人的所有通話
-                    e.x < dp(64) && RecInfo.hasCaller(rec.name) -> openContact(RecInfo.callerOf(rec.name))
+                    e.x < dp(64) && RecInfo.hasCaller(rec.name) -> openContact(RecName.person(rec.name)!!)
                     else -> PlayerHub.play(this@RecordingsActivity, rec, titleOf(rec))
                 }
                 return true
@@ -501,11 +501,10 @@ class RecordingsActivity : BaseActivity() {
     private fun doClip(rec: Storage.Rec, startMs: Long, endMs: Long, shareAfter: Boolean) {
         val base = rec.name.removeSuffix(".m4a")
         val prefix = base.substringBefore('_')
-        val stamp = if (base.length >= 19) base.takeLast(19)
-        else SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.TAIWAN).format(Date(rec.dateSec * 1000))
+        val stamp = stampOf(rec)
         val caller = RecInfo.callerOf(rec.name)
         val label = "片段 ${Media.clipLabel(startMs)}-${Media.clipLabel(endMs)}"
-        val who = if (caller.endsWith(" 通話") || caller == RecorderAccessibilityService.MANUAL_LABEL) label else "$caller（$label）"
+        val who = if (caller.endsWith(" 通話") || caller == RecorderAccessibilityService.MANUAL_LABEL) label else "${caller.take(30)}（$label）"
         val name = Storage.safe("${prefix}_${who.replace('_', ' ')}_$stamp") + ".m4a"
         val ctx = applicationContext
         Toast.makeText(this, "截取中…", Toast.LENGTH_SHORT).show()
@@ -535,7 +534,7 @@ class RecordingsActivity : BaseActivity() {
     private fun menu(rec: Storage.Rec) {
         val starred = Meta.starred(this, rec.id)
         val caller = RecInfo.callerOf(rec.name)
-        val known = !caller.endsWith(" 通話") && caller != RecorderAccessibilityService.MANUAL_LABEL
+        val person = RecName.person(rec.name)
         val items = mutableListOf(
             (if (starred) "取消星號" else "加星號") to { Meta.setStar(this, rec.id, !starred); rebuildRows() },
             "備註" to { noteDialog(rec) },
@@ -548,9 +547,9 @@ class RecordingsActivity : BaseActivity() {
             "分享" to { share(rec) },
             "開啟檔案位置" to { openFolder() },
         )
-        if (known) {
-            items.add(0, "查看與「$caller」的所有通話" to { openContact(caller) })
-            items += "以後不錄「$caller」" to { excludeContact(caller) }
+        if (person != null) {
+            items.add(0, "查看與「$person」的所有通話" to { openContact(person) })
+            items += "以後不錄「$person」" to { excludeContact(person) }
         }
         items += "刪除" to { confirmDelete(rec) }
         AlertDialog.Builder(this)
@@ -559,6 +558,8 @@ class RecordingsActivity : BaseActivity() {
             .show()
     }
 
+    private fun stampOf(rec: Storage.Rec) = RecName.stamp(rec.name) ?: SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.TAIWAN).format(Date(rec.dateSec * 1000))
+
     /** 把小聲的一方放大另存新檔，原始檔不動 */
     private fun makeLouder(rec: Storage.Rec) {
         if (RecInfo.isLouder(rec.name)) {
@@ -566,9 +567,8 @@ class RecordingsActivity : BaseActivity() {
             return
         }
         val base = rec.name.removeSuffix(".m4a")
-        val stamp = if (base.length >= 19) base.takeLast(19)
-        else SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.TAIWAN).format(Date(rec.dateSec * 1000))
-        val who = if (RecInfo.hasCaller(rec.name)) "${RecInfo.callerOf(rec.name)}（放大）" else "放大"
+        val stamp = stampOf(rec)
+        val who = RecName.person(rec.name)?.let { "${it.take(30)}（放大）" } ?: "放大"
         val name = Storage.safe("${base.substringBefore('_')}_${who}_$stamp") + ".m4a"
         val ctx = applicationContext
         val stop = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -637,8 +637,8 @@ class RecordingsActivity : BaseActivity() {
             if (newCaller.isEmpty()) return@textDialog
             val base = rec.name.removeSuffix(".m4a")
             val prefix = base.substringBefore('_')
-            val stamp = if (base.length >= 19) base.takeLast(19) else SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.TAIWAN).format(Date(rec.dateSec * 1000))
-            val newName = Storage.safe(listOf(prefix, newCaller.replace('_', ' '), stamp).joinToString("_")) + ".m4a"
+            val stamp = stampOf(rec)
+            val newName = Storage.safe(listOf(prefix, newCaller.replace('_', ' ').take(40), stamp).joinToString("_")) + ".m4a"
             try {
                 Storage.rename(this, rec.uri, newName)
                 reload()

@@ -24,7 +24,12 @@ class ContactActivity : BaseActivity() {
     private lateinit var body: LinearLayout
     private var recs: List<Storage.Rec> = emptyList()
     private val fmt = SimpleDateFormat("yyyy/MM/dd（E） HH:mm", Locale.TAIWAN)
-    private val playerListener: () -> Unit = { if (!isFinishing) renderList() }
+    private var lastPlayKey = ""
+    private val playerListener: () -> Unit = {
+        // 播放中每 0.25 秒會通知一次；只有換一通或播放／暫停時才重畫，不然會點不到、捲不動
+        val key = "${PlayerHub.rec?.uri}|${PlayerHub.isPlaying}"
+        if (key != lastPlayKey && !isFinishing) { lastPlayKey = key; renderList() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,10 +55,7 @@ class ContactActivity : BaseActivity() {
         PlayerHub.removeListener(playerListener)
     }
 
-    private fun matches(fileName: String): Boolean {
-        val c = RecInfo.callerOf(fileName)
-        return c == name || (RecInfo.isClip(fileName) && c.startsWith(name))
-    }
+    private fun matches(fileName: String) = RecName.person(fileName) == name
 
     private fun load() {
         val ctx = applicationContext

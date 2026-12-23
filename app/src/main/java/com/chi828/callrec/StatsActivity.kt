@@ -75,9 +75,7 @@ class StatsActivity : BaseActivity() {
     }
 
     private fun callerOf(name: String): String? {
-        var n = name.removeSuffix(".m4a").substringAfter('_', "")
-        n = if (n.length >= 19) n.dropLast(19).trimEnd('_') else ""
-        return n.takeIf { it.isNotBlank() && !it.contains("（片段") && !it.startsWith("片段") }
+        return RecName.person(name)
     }
 
     private fun render() {
@@ -114,7 +112,7 @@ class StatsActivity : BaseActivity() {
         val days = (dayCount - 1 downTo 0).map { ago ->
             val s = startOfDay(ago)
             val e = s + 86400
-            val inDay = all.filter { it.dateSec in s until e }
+            val inDay = all.filter { it.dateSec in s until e && !RecInfo.isClip(it.name) }
             Triple(dayFmt.format(Date(s * 1000)), inDay.size, inDay.sumOf { it.durationMs })
         }
         val maxDay = days.maxOf { it.third }.coerceAtLeast(1)

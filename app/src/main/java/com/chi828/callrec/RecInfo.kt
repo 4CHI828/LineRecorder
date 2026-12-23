@@ -22,14 +22,11 @@ object RecInfo {
 
     /** 對方名字；沒有時回傳「LINE 通話」這類文字 */
     fun callerOf(fileName: String): String {
-        var n = fileName.removeSuffix(".m4a").substringAfter('_', "")
-        n = if (n.length >= 19) n.dropLast(19).trimEnd('_') else ""
-        return n.ifBlank { "${appOf(fileName)} 通話" }
+        return RecName.label(fileName).ifBlank { "${appOf(fileName)} 通話" }
     }
 
     fun hasCaller(fileName: String): Boolean {
-        val c = callerOf(fileName)
-        return !c.endsWith(" 通話") && c != RecorderAccessibilityService.MANUAL_LABEL
+        return RecName.person(fileName) != null
     }
 
     /** 截取的片段或放大過的複本：統計時不重複算 */

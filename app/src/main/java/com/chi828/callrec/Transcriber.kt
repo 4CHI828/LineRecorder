@@ -153,6 +153,7 @@ object Transcriber {
         @Volatile private var cancelled = false
         @Volatile private var finished = false
         private var triedCloud = false
+        @Volatile private var gen = 0          // 第幾次嘗試；上一次留下的執行緒不能影響這一次
         private var startedAt = 0L
         @Volatile private var progress = 0
 
@@ -172,14 +173,16 @@ object Transcriber {
             if (!onDevice) triedCloud = true
             engineLabel = if (onDevice) "手機離線辨識" else "一般語音辨識"
             startedAt = System.currentTimeMillis()
+            val my = ++gen
+            progress = 0
             // 先解碼拿到取樣率，再開始辨識
             val pipe = ParcelFileDescriptor.createPipe()
             val readSide = pipe[0]
             readFd = readSide
             val out = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
             feeder = Thread {
-                decode(out) { rate ->
-                    main.post { startRecognizer(onDevice, readSide, rate) }
+                decode(out, my) { rate ->
+                    main.post { if (my == gen) startRecognizer(onDevice, readSide, rate) }
                 }
             }.apply { start() }
         }
@@ -283,7 +286,7 @@ object Transcriber {
         }
 
         /** 用 MediaCodec 解碼成 16-bit PCM，轉成單聲道寫進 pipe */
-        private fun decode(out: OutputStream, onFormat: (Int) -> Unit) {
+        private fun decode(out: OutputStream, my: Int, onFormat: (Int) -> Unit) {
             val ex = MediaExtractor()
             var codec: MediaCodec? = null
             try {
@@ -304,7 +307,7 @@ object Transcriber {
                 val info = MediaCodec.BufferInfo()
                 var inputDone = false
                 var outputDone = false
-                while (!outputDone && !cancelled && !finished && !Thread.currentThread().isInterrupted) {
+                while (!outputDone && !cancelled && !finished && my == gen && !Thread.currentThread().isInterrupted) {
                     if (!inputDone) {
                         val ii = codec.dequeueInputBuffer(10_000)
                         if (ii >= 0) {
@@ -347,7 +350,7 @@ object Transcriber {
                 }
             } catch (e: Exception) {
                 // pipe 被關掉（取消或辨識結束）時會丟例外，這是正常的
-                if (!cancelled && !finished && progress < 5) main.post { fail("讀取錄音失敗：${e.message}", false) }
+                if (!cancelled && !finished && my == gen && progress < 5) main.post { if (my == gen) fail("讀取錄音失敗：${e.message}", false) }
             } finally {
                 try { codec?.stop() } catch (_: Exception) {}
                 try { codec?.release() } catch (_: Exception) {}

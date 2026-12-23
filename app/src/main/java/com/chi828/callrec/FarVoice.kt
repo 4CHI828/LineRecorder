@@ -32,6 +32,10 @@ object FarVoice {
     @Volatile private var error: String? = null
     @Volatile private var capture: Capture? = null
     private var app: Context? = null
+    private var startError = ""
+    /** 正在播測試音 */
+    @Volatile var testing = false
+        private set
     private var binding = false
     var onChange: (() -> Unit)? = null
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -44,7 +48,7 @@ object FarVoice {
     fun init(c: Context) {
         app = c.applicationContext
         try {
-            Shizuku.addBinderReceivedListenerSticky { connect() }
+            Shizuku.addBinderReceivedListenerSticky { connect(); changed() }
             Shizuku.addBinderDeadListener {
                 if (Prefs.farVoice(c)) RecLog.i(c, "⚠ Shizuku 停止了，用耳機時只會錄到自己")
                 binder = null; armed = false; binding = false
@@ -161,6 +165,7 @@ object FarVoice {
         try { pipe[1].close() } catch (_: Exception) {}
         if (r.isNotEmpty()) {
             try { pipe[0].close() } catch (_: Exception) {}
+            startError = r
             RecLog.i(c, "⚠ Shizuku 沒辦法開始錄對方：$r")
             return null
         }
@@ -240,9 +245,10 @@ object FarVoice {
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(tone.size * 2).build()
         var peak = 0
+        testing = true
         try {
             track.write(tone, 0, tone.size)
-            val ins = open(c) { it } ?: return false to "Shizuku 沒辦法開始擷取，原因在運作紀錄"
+            val ins = open(c) { it } ?: return false to "Shizuku 沒辦法開始擷取：$startError"
             val t = Thread {
                 val s = ShortArray(FarDsp.RATE / 50)
                 try {
@@ -264,6 +270,8 @@ object FarVoice {
             return false to "測試出錯：${e.message}"
         } finally {
             try { track.release() } catch (_: Exception) {}
+            Thread.sleep(300)
+            testing = false
         }
         RecLog.i(c, "Shizuku 測試：抓到的最大音量 $peak")
         return if (peak > 300) true to "成功，抓得到通話類的聲音（音量 $peak）。\n\n接著戴藍芽耳機打一通 LINE，才能確認 LINE 也可以。"
