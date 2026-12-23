@@ -162,11 +162,17 @@ object Transcriber {
         private var speechBegan = 0L
         private var parts: List<SpeechPrep.Part> = emptyList()
         private var gains = FloatArray(0)
+        private var levels = FloatArray(0)    // 放大後的音量
+        private var bySentence = false        // 辨識程式講完一句就結束：改成一句一句給
+        private var retriedEmpty = -1         // 哪一段因為沒有結果重試過
+        private var gaps = 0                  // 有人說話但沒有辨識出來的段數
         private val texts = java.util.TreeMap<Long, String>()     // 開始時間 → 文字
         private var index = 0
         private var doneMs = 0L
         private var totalMs = 1L
         private var skipped = 0
+        private val missed = ArrayList<SpeechPrep.Part>()     // 第一輪沒有辨識出來的，最後再補一次
+        private var second = false
         private var fails = 0                 // 連續幾段沒有回應或出錯
         private var lastError = ""
 
@@ -176,7 +182,6 @@ object Transcriber {
         private var readFd: ParcelFileDescriptor? = null
         @Volatile private var session = 0     // 第幾次辨識；舊的回呼一律不理
         @Volatile private var fedMs = 0L      // 這一段餵到哪
-        private var partFrom = 0L             // 這次從這一段的哪裡開始
         private var partial = ""
         private val heard = StringBuilder()   // 這一段已經確定的文字
         private var lastSign = 0L             // 最後一次有動靜
@@ -200,7 +205,7 @@ object Transcriber {
                 if (over) return
                 if (speechBegan > 0) {
                     fraction = ((doneMs + fedMs).toFloat() / totalMs).coerceIn(0f, 1f)
-                    status = "第 ${minOf(index + 1, parts.size)}／${parts.size} 段（$engine）" + if (skipped > 0) " · 跳過 $skipped 段" else ""
+                    status = "第 ${minOf(index + 1, parts.size)}／${parts.size} 段（$engine）" + (if (second) " · 補漏掉的" else "") + if (skipped > 0) " · 跳過 $skipped 段" else ""
                     // 12 秒完全沒動靜：當作卡住
                     if (System.currentTimeMillis() - lastSign > 12_000) partFailed("沒有回應")
                 }
@@ -237,6 +242,7 @@ object Transcriber {
             }
             val lv = meter.levels()
             gains = meter.finish()
+            levels = FloatArray(lv.size) { lv[it] * gains.getOrElse(it) { 1f } }
             parts = SpeechPrep.split(lv)
             totalMs = parts.filter { it.speech }.sumOf { it.ms }.coerceAtLeast(1)
         }
@@ -253,19 +259,36 @@ object Transcriber {
             fails = 0
             skipped = 0
             slow = false
+            retriedEmpty = -1
+            gaps = 0
+            missed.clear()
+            second = false
             texts.clear()
             speechBegan = System.currentTimeMillis()
             startPart(0)
         }
 
-        /** 開始辨識第 index 段；fromMs = 從這一段的第幾毫秒開始（辨識程式提早結束時接著做） */
+        /** 開始辨識第 index 段 */
         private fun startPart(fromMs: Long) {
             while (index < parts.size && !parts[index].speech) index++
-            if (index >= parts.size) { finish(null); return }
+            if (index >= parts.size) {
+                if (second || missed.isEmpty()) { finish(null); return }
+                // 第二輪：漏掉的段落切小、用正常速度再聽一次
+                second = true
+                slow = true
+                fails = 0
+                skipped = 0
+                gaps = 0
+                val again = missed.flatMap { SpeechPrep.sentences(levels, it.from, it.to) }
+                RecLog.d(c, "回頭補 ${missed.size} 段沒有辨識出來的（切成 ${again.size} 句）")
+                missed.clear()
+                if (again.isEmpty()) { finish(null); return }
+                parts = parts + again
+                totalMs += again.sumOf { it.ms }
+            }
             if (fromMs == 0L) heard.setLength(0)
             partial = ""
             fedMs = fromMs
-            partFrom = fromMs
             lastSign = System.currentTimeMillis()
             val my = ++session
             val part = parts[index]
@@ -276,7 +299,7 @@ object Transcriber {
                 sr = r
                 r.setRecognitionListener(Listener(my))
                 r.startListening(intent(pipe[0]))
-                val pace = if (slow) 1.0 else 3.0
+                val pace = if (slow) 1.0 else 1.5
                 Thread { feed(ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]), part, fromMs, my, pace) }.start()
             } catch (e: Exception) {
                 partFailed("${e.javaClass.simpleName} ${e.message ?: ""}")
@@ -311,6 +334,7 @@ object Transcriber {
                         val ins = java.io.FileInputStream(f.fd)
                         val t0 = android.os.SystemClock.elapsedRealtime()
                         var sent = 0L
+                        o.write(ByteArray(SpeechPrep.RATE * 2 / 5))         // 先給 0.2 秒靜音，第一個字才不會被吃掉
                         while (left > 0 && my == session && !over) {
                             val n = minOf(FarDsp.readShorts(ins, s).toLong(), left).toInt()
                             if (n == 0) break
@@ -330,11 +354,17 @@ object Transcriber {
             }
         }
 
+        /** 已經送出、但辨識程式還沒拿走的聲音（毫秒；包含最後補的 0.5 秒靜音） */
+        private fun unreadMs(): Long = try {
+            readFd?.let { java.io.FileInputStream(it.fileDescriptor).available() / (SpeechPrep.RATE * 2 / 1000L) } ?: 0L
+        } catch (_: Exception) { 0L }
+
         private inner class Listener(val my: Int) : RecognitionListener {
             private fun live() = my == session && !over
             private fun first(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
             private fun take(b: Bundle?) {
-                val t = first(b)
+                // 最後結果是空的，或比畫面上已經出現的少很多：用畫面上的
+                val t = first(b).let { if (partial.length > it.length * 3 / 2) partial else it }
                 if (t.isNotEmpty()) { if (heard.isNotEmpty()) heard.append("，"); heard.append(t); partial = "" }
             }
 
@@ -355,17 +385,31 @@ object Transcriber {
             override fun onEndOfSegmentedSession() { if (live()) partDone() }
             override fun onResults(results: Bundle?) {
                 if (!live()) return
-                take(results)
-                // 有些辨識程式講完一句就結束：從停下來的地方接著做
+                // 還沒聽完就結束：這種辨識程式一次只聽一句。改成一句一句給，這一段重來，才不會漏字
                 val part = parts[index]
-                if (part.ms - fedMs > 2000 && fedMs - partFrom > 1000) { val at = fedMs; close(); main.postDelayed({ if (!over) startPart(at) }, 200) }
-                else partDone()
+                if (!bySentence && part.ms - fedMs + unreadMs() > 1200) { splitBySentence(); return }
+                take(results)
+                partDone()
             }
             override fun onError(error: Int) {
                 if (!live()) return
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) partDone()
                 else partFailed(errorText(error))
             }
+        }
+
+        /** 從目前這一段開始，後面全部改成一句一句 */
+        private fun splitBySentence() {
+            close()
+            bySentence = true
+            RecLog.d(c, "$engine 一次只聽一句，改成一句一句辨識")
+            heard.setLength(0)
+            partial = ""
+            parts = parts.take(index) + parts.drop(index).filter { it.speech }.flatMap { SpeechPrep.sentences(levels, it.from, it.to) }
+            totalMs = parts.filter { it.speech }.sumOf { it.ms }.coerceAtLeast(1)
+            fedMs = 0
+            lastSign = System.currentTimeMillis()
+            main.postDelayed({ if (!over) startPart(0) }, 200)
         }
 
         private fun close() {
@@ -396,8 +440,14 @@ object Transcriber {
 
         private fun partDone() {
             close()
-            keep()
             fails = 0
+            if (heard.isEmpty() && partial.isEmpty() && parts[index].ms >= 700) {
+                // 明明有人說話卻沒有字：再聽一次，還是沒有就記下來
+                if (retriedEmpty != index) { retriedEmpty = index; retry(200); return }
+                gaps++
+                if (!second) missed += parts[index]
+            }
+            keep()
             nextPart(150)
         }
 
@@ -418,15 +468,16 @@ object Transcriber {
                 else -> {
                     skipped++
                     fails++
+                    if (!second) missed += parts[index]
                     if (fails >= 4) finish("$why\n\n這支手機的$engine 可能不支援讀取錄音檔。") else nextPart(800)
                 }
             }
         }
 
-        private fun retry() {
+        private fun retry(delay: Long = 800) {
             fedMs = 0
-            lastSign = System.currentTimeMillis() + 800
-            main.postDelayed({ if (!over) startPart(0) }, 800)
+            lastSign = System.currentTimeMillis() + delay
+            main.postDelayed({ if (!over) startPart(0) }, delay)
         }
 
         fun cancel() {
@@ -443,7 +494,7 @@ object Transcriber {
             Thread { pcm.delete() }.start()
             val body = texts.entries.joinToString("\n") { "[${fmtDur(it.key)}] ${it.value}" }
             val note = listOfNotNull(
-                if (!complete) "只轉了前面一部分" else null, if (skipped > 0) "有 $skipped 段沒有辨識出來" else null
+                if (!complete) "只轉了前面一部分" else null, if (skipped + gaps > 0) "有 ${skipped + gaps} 段聽不出內容" else null
             ).joinToString("，")
             val text = if (body.isEmpty() || note.isEmpty()) body else "$body\n\n（$note）"
             onFinish(text, error ?: if (complete && body.isEmpty()) "這段錄音沒有辨識出文字。${if (skipped > 0) "\n$lastError" else ""}" else null)

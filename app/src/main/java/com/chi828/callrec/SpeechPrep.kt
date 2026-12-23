@@ -38,6 +38,27 @@ object SpeechPrep {
         return out
     }
 
+    /**
+     * 切成一句一句：中間停頓超過 0.6 秒就分開，每句最多 14 秒。給「講完一句就結束」的辨識程式用，才不會漏掉後面的。
+     * levels 是放大後的音量，from～to 以外的不管。
+     */
+    fun sentences(levels: FloatArray, from: Int = 0, to: Int = levels.size): List<Part> {
+        val on = ArrayList<IntArray>()
+        for (i in from until to) if (levels[i] > 0.012f) {
+            val last = on.lastOrNull()
+            if (last != null && i - last[1] <= 60) last[1] = i + 1 else on += intArrayOf(i, i + 1)
+        }
+        val out = ArrayList<Part>()
+        for ((k, u) in on.withIndex()) {
+            if (u[1] - u[0] < 15) continue                               // 不到 0.15 秒：雜音
+            val a = maxOf(from, if (k > 0) on[k - 1][1] else 0, u[0] - 25)      // 前後多留 0.25 秒，字頭字尾才不會被切掉
+            val b = minOf(to, if (k + 1 < on.size) on[k + 1][0] else to, u[1] + 25)
+            if (b - a <= 1400) out += Part(a, b, true)
+            else split(levels.copyOfRange(a, b), 7, 14).forEach { out += Part(a + it.from, a + it.to, true) }
+        }
+        return out
+    }
+
     /** 任何取樣率 → 16000 */
     class Resampler(private val inRate: Int) {
         private val g = gcd(inRate, RATE)
