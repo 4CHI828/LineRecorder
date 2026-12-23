@@ -54,6 +54,10 @@ object Prefs {
     fun notify(c: Context) = sp(c).getBoolean("notify", true)
     fun setNotify(c: Context, v: Boolean) = sp(c).edit().putBoolean("notify", v).apply()
 
+    /** 認不出是哪個 App 的網路通話也先錄起來（避免 LINE 改版時漏錄） */
+    fun recordUnknown(c: Context) = sp(c).getBoolean("recordUnknown", true)
+    fun setRecordUnknown(c: Context, v: Boolean) = sp(c).edit().putBoolean("recordUnknown", v).apply()
+
     fun autoFallback(c: Context) = sp(c).getBoolean("autoFallback", true)
     fun setAutoFallback(c: Context, v: Boolean) = sp(c).edit().putBoolean("autoFallback", v).apply()
 
@@ -537,16 +541,20 @@ object Storage {
         }
     }
 
-    fun finish(c: Context, uri: Uri, newName: String? = null) {
-        try {
-            val v = ContentValues().apply {
-                put(MediaStore.Audio.Media.IS_PENDING, 0)
-                if (newName != null) put(MediaStore.Audio.Media.DISPLAY_NAME, newName)
+    /** 讓檔案正式出現在錄音資料夾；改名失敗時用原本的檔名再試一次 */
+    fun finish(c: Context, uri: Uri, newName: String? = null): Boolean {
+        for (name in listOf(newName, null)) {
+            try {
+                val v = ContentValues().apply {
+                    put(MediaStore.Audio.Media.IS_PENDING, 0)
+                    if (name != null) put(MediaStore.Audio.Media.DISPLAY_NAME, name)
+                }
+                if (c.contentResolver.update(uri, v, null, null) > 0) return true
+            } catch (e: Exception) {
+                RecLog.i(c, "⚠ 完成檔案失敗：${e.message}")
             }
-            c.contentResolver.update(uri, v, null, null)
-        } catch (e: Exception) {
-            RecLog.i(c, "完成檔案失敗：${e.message}")
         }
+        return false
     }
 
     fun delete(c: Context, uri: Uri) {
@@ -674,7 +682,7 @@ object Notifier {
         c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     /** 錄完的通知，點了直接播放 */
-    fun showDone(c: Context, text: String, uri: Uri) {
+    fun showDone(c: Context, text: String, uri: Uri, title: String = "已錄好") {
         if (!canPost(c)) return
         try {
             val nm = c.getSystemService(NotificationManager::class.java)
@@ -686,7 +694,7 @@ object Notifier {
             val nid = 2000 + (System.currentTimeMillis() % 100000).toInt()
             val n = Notification.Builder(c, "done")
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("已錄好")
+                .setContentTitle(title)
                 .setContentText(text)
                 .setAutoCancel(true)
                 .setContentIntent(pi)

@@ -16,6 +16,8 @@ class LineNotificationListener : NotificationListenerService() {
         val pkg = CallState.callNotifPkg
         if (findCall() == null && pkg != null) {
             CallState.callNotifPkg = null
+            // 沒錄的通話（未接、名單不錄）也要清掉名字，不然會被套到下一通
+            if (!RecorderAccessibilityService.isRecording) CallState.clearCaller()
             RecLog.d(this, "${CallState.labelOf(pkg)} 通話通知消失")
             CallState.changed()
         }

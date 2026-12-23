@@ -31,6 +31,7 @@ open class BaseActivity : Activity() {
         private const val MENU_SMALLER = 9001
         private const val MENU_BIGGER = 9002
         private const val MENU_LOG = 9003
+        private const val MENU_UPDATE = 9004
 
         private val TABS = listOf(
             Triple(R.drawable.ic_home, "首頁", MainActivity::class.java),
@@ -138,19 +139,47 @@ open class BaseActivity : Activity() {
 
     protected fun dp(v: Int) = Ui.dp(this, v)
 
+    private val updateListener: () -> Unit = { if (!isFinishing && !isDestroyed) invalidateOptionsMenu() }
+
+    override fun onResume() {
+        super.onResume()
+        UpdateHub.addListener(updateListener)
+        UpdateHub.check(this)
+        invalidateOptionsMenu()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        UpdateHub.removeListener(updateListener)
+    }
+
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        // 有新版：最前面顯示紅色「更新」，按了直接下載安裝
+        val rel = UpdateHub.latest
+        if (rel != null) {
+            val label = if (UpdateHub.downloading) "更新 ${UpdateHub.percent}%" else "更新"
+            val sp = android.text.SpannableString(label).apply {
+                setSpan(android.text.style.ForegroundColorSpan(Ui.RED), 0, length, 0)
+                setSpan(android.text.style.StyleSpan(Typeface.BOLD), 0, length, 0)
+            }
+            menu.add(0, MENU_UPDATE, 0, sp)
+                .setTitleCondensed(sp)
+                .setContentDescription("有新版 v${rel.version}，按一下直接更新")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS or MenuItem.SHOW_AS_ACTION_WITH_TEXT)
+        }
         // 運作紀錄（在 A− 前面；紀錄頁本身不顯示）
         if (this !is LogActivity) {
-            menu.add(0, MENU_LOG, 0, "運作紀錄")
+            menu.add(0, MENU_LOG, 1, "運作紀錄")
                 .setIcon(Ui.drawable(this, R.drawable.ic_list, Ui.text(this), 24))
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
-        menu.add(0, MENU_SMALLER, 1, "A−").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        menu.add(0, MENU_BIGGER, 2, "A+").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        menu.add(0, MENU_SMALLER, 2, "A−").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        menu.add(0, MENU_BIGGER, 3, "A+").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
+        MENU_UPDATE -> { UpdateHub.start(this); true }
         MENU_LOG -> { startActivity(Intent(this, LogActivity::class.java)); true }
         MENU_SMALLER -> { changeFont(-1); true }
         MENU_BIGGER -> { changeFont(1); true }

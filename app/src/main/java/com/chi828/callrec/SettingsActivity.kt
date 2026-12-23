@@ -80,6 +80,7 @@ class SettingsActivity : BaseActivity() {
         val rec = group("錄音")
         switchRow(rec, R.drawable.ic_chat, "自動錄 LINE 通話", null, { Prefs.enabled(this) }) { Prefs.setEnabled(this, it) }
         switchRow(rec, R.drawable.ic_apps, "也錄其他通話軟體", "WhatsApp、Messenger、Instagram、Telegram…", { Prefs.allVoip(this) }) { Prefs.setAllVoip(this, it) }
+        switchRow(rec, R.drawable.ic_shield, "認不出來的通話也先錄", "看不出是哪個 App 時先錄起來，避免漏掉 LINE", { Prefs.recordUnknown(this) }) { Prefs.setRecordUnknown(this, it) }
         switchRow(rec, R.drawable.ic_phone, "也錄普通電話", "檔名會用聯絡人名稱或號碼", { Prefs.recordPhone(this) }) {
             Prefs.setRecordPhone(this, it)
             if (it) askPhonePerms()

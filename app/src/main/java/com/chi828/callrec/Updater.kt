@@ -89,3 +89,98 @@ object Updater {
         )
     }
 }
+
+/**
+ * 全 App 共用的更新狀態：每個畫面右上角有新版時顯示紅色「更新」，按了直接下載安裝。
+ * 最多 30 分鐘檢查一次。
+ */
+object UpdateHub {
+    @Volatile var latest: Updater.Release? = null
+        private set
+    @Volatile private var lastCheck = 0L
+    @Volatile private var checking = false
+    var downloadId = -1L
+        private set
+    var percent = 0
+        private set
+    val downloading get() = downloadId >= 0
+
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val listeners = mutableListOf<() -> Unit>()
+
+    fun addListener(l: () -> Unit) { listeners += l }
+    fun removeListener(l: () -> Unit) { listeners -= l }
+    private fun changed() = main.post { listeners.toList().forEach { it() } }
+
+    fun check(c: Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (checking || (!force && now - lastCheck < 30 * 60_000L)) return
+        checking = true
+        Thread {
+            try {
+                val rel = Updater.fetchLatest()
+                latest = if (Updater.isNewer(rel.version, BuildConfig.VERSION_NAME)) rel else null
+                lastCheck = System.currentTimeMillis()
+            } catch (_: Exception) {
+                // 沒網路之類的，下次開畫面再試
+            } finally {
+                checking = false
+                changed()
+            }
+        }.start()
+    }
+
+    /** 直接下載並開啟安裝畫面 */
+    fun start(a: android.app.Activity) {
+        val rel = latest ?: return
+        if (downloading) {
+            android.widget.Toast.makeText(a, "下載中 $percent%，好了會自動跳出安裝", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!a.packageManager.canRequestPackageInstalls()) {
+            android.widget.Toast.makeText(a, "請允許「安裝未知應用程式」，再回來按一次「更新」", android.widget.Toast.LENGTH_LONG).show()
+            try {
+                a.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${a.packageName}")))
+            } catch (_: Exception) {
+            }
+            return
+        }
+        val app = a.applicationContext
+        try {
+            downloadId = Updater.download(app, rel)
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(a, "無法下載：${e.message}", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        percent = 0
+        RecLog.i(app, "開始下載新版 v${rel.version}")
+        android.widget.Toast.makeText(a, "開始下載 v${rel.version}", android.widget.Toast.LENGTH_SHORT).show()
+        changed()
+        val poll = object : Runnable {
+            override fun run() {
+                val (status, pct) = Updater.progress(app, downloadId)
+                when (status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        try {
+                            Updater.install(app, downloadId)
+                        } catch (e: Exception) {
+                            android.widget.Toast.makeText(app, "無法開啟安裝：${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                        downloadId = -1L
+                    }
+                    DownloadManager.STATUS_FAILED -> {
+                        android.widget.Toast.makeText(app, "下載失敗，請再按一次「更新」", android.widget.Toast.LENGTH_LONG).show()
+                        downloadId = -1L
+                    }
+                    else -> {
+                        if (pct != percent) { percent = pct; changed() }
+                        main.postDelayed(this, 500)
+                        return
+                    }
+                }
+                changed()
+            }
+        }
+        main.post(poll)
+    }
+}
