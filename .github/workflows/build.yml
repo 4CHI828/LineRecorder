@@ -2,6 +2,12 @@ name: Build APK
 
 on:
   push:
+    # 只改說明網站或 README 時，不重新打包、不動 Release
+    paths-ignore:
+      - "docs/**"
+      - "screenshots/**"
+      - "**.md"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 permissions:
