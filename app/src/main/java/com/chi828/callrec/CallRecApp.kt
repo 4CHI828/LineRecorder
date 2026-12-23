@@ -9,6 +9,8 @@ class CallRecApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Shizuku 會把 App 也載入它的 shell 程序；那裡不是我們的 App，什麼都不要做
+        if (android.os.Process.myUid() != applicationInfo.uid) return
         FarVoice.init(this)
         // 上次錄到一半被關掉的錄音，趁現在救回來
         Thread {

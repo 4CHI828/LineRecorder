@@ -375,7 +375,7 @@ class SettingsActivity : BaseActivity() {
             FarVoice.State.CONNECTING -> b.setMessage("正在連線，請稍等幾秒再點一次。")
                 .setPositiveButton("知道了") { _, _ -> FarVoice.connect() }
                 .setNegativeButton("關閉功能") { _, _ -> FarVoice.setEnabled(this, false) }
-            FarVoice.State.FAILED -> b.setMessage("這支手機沒辦法使用：\n${FarVoice.lastError}\n\n原本的錄音不受影響。")
+            FarVoice.State.FAILED -> b.setMessage("目前沒辦法使用，原本的錄音不受影響。\n\n原因（請截圖或分享運作紀錄）：\n${FarVoice.lastError}")
                 .setPositiveButton("再試一次") { _, _ -> FarVoice.setEnabled(this, true) }
                 .setNegativeButton("關閉功能") { _, _ -> FarVoice.setEnabled(this, false) }
             FarVoice.State.READY -> b.setMessage("已準備好。用耳機通話時會另外錄對方的聲音，錄完自動合在一起。\n\n按「測試」會播 2 秒嗶聲，確認手機支援。")

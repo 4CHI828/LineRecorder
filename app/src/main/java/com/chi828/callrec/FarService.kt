@@ -1,6 +1,7 @@
 package com.chi828.callrec
 
 import android.annotation.SuppressLint
+import android.app.Application
 import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
@@ -39,7 +40,23 @@ class FarService(private val base: Context) : Binder() {
         override fun getOpPackageName() = "com.android.shell"
         override fun getApplicationContext(): Context = this
         override fun getAttributionSource(): AttributionSource =
-            AttributionSource.Builder(Process.myUid()).setPackageName("com.android.shell").build()
+            AttributionSource.Builder(Process.myUid()).setPackageName("com.android.shell")
+                .apply { if (android.os.Build.VERSION.SDK_INT >= 34) setPid(Process.myPid()) }.build()
+    }
+
+    /** 以 shell 身分出現的 Application（做法參考 scrcpy 的 Workarounds） */
+    private class Host : Application() {
+        fun attach(c: Context) = attachBaseContext(c)
+    }
+
+    /**
+     * 錄音時系統會核對「自稱的 App」和「真正的身分」。Shizuku 把我們的 App 設成這個程序的 Application，
+     * 就變成自稱是我們的 App、身分卻是 shell，會被拒絕。這裡改掉：null = 不自稱任何 App，由系統用 shell。
+     */
+    private fun setApplication(app: Application?) {
+        val at = Class.forName("android.app.ActivityThread")
+        val thread = at.getMethod("currentActivityThread").invoke(null) ?: return
+        at.getDeclaredField("mInitialApplication").apply { isAccessible = true }.set(thread, app)
     }
 
     private var policy: Any? = null
@@ -48,7 +65,7 @@ class FarService(private val base: Context) : Binder() {
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         when (code) {
-            ARM -> reply?.writeString(attempt { arm() })
+            ARM -> reply?.writeString(attempt { armTested() })
             START -> {
                 val pfd = ParcelFileDescriptor.CREATOR.createFromParcel(data)
                 reply?.writeString(attempt { start(pfd) }.also { if (it.isNotEmpty()) pfd.close() })
@@ -69,7 +86,9 @@ class FarService(private val base: Context) : Binder() {
             ""
         } catch (e: Throwable) {
             val t = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
-            "${t.javaClass.simpleName} ${t.message ?: ""}".trim()
+            val root = generateSequence(t) { it.cause }.take(8).last()
+            "${t.javaClass.simpleName} ${t.message ?: ""}".trim() +
+                if (root !== t) "（${root.javaClass.simpleName} ${root.message ?: ""}）" else ""
         } finally {
             restoreCallingIdentity(token)
         }
@@ -80,9 +99,58 @@ class FarService(private val base: Context) : Binder() {
         .filter { shell.checkCallingOrSelfPermission("android.permission.$it") != android.content.pm.PackageManager.PERMISSION_GRANTED }
         .joinToString("、").ifEmpty { "權限都有" }.let { if (it == "權限都有") it else "缺少 $it" }
 
+    /**
+     * 註冊規則並實際試開一次，成功才算準備好。各家手機、各版 Android 接受的身分寫法不同，輪流試。
+     * 一定要現在就試好：通話中才重新註冊的話，那一通會沒有聲音。
+     */
     @Synchronized
-    private fun arm() {
+    private fun armTested() {
         if (policy != null) return
+        val why = ArrayList<String>()
+        for ((name, ctx, app) in listOf(
+            Triple("A", shell, false), Triple("B", shell, true), Triple("C", null, false), Triple("D", null, true),
+        )) {
+            val e = attempt {
+                setApplication(if (app) Host().apply { attach(shell) } else null)
+                arm(ctx)
+                val r = openSink()
+                try { r.stop() } finally { r.release() }
+            }
+            if (e.isEmpty()) return
+            disarm()
+            why += "$name:$e"
+        }
+        throw IllegalStateException("${why.distinct().joinToString("；")}（uid ${Process.myUid()}，${perms()}）系統訊息：${audioLog()}")
+    }
+
+    /** 失敗時讀系統的音訊警告，看得出真正的拒絕原因（只讀音訊相關的標籤） */
+    private fun audioLog(): String = try {
+        val tags = listOf("AudioRecord", "AudioRecord-JNI", "AudioFlinger", "AudioPolicy", "AudioPolicyService", "AudioPolicyIntefaceImpl",
+            "AudioPolicyInterfaceImpl", "APM_AudioPolicyManager", "ServiceUtilities", "AppOps", "android.media.AudioRecord")
+        val p = ProcessBuilder(listOf("logcat", "-d", "-v", "brief", "-t", "300", "-s") + tags.map { "$it:W" }).redirectErrorStream(true).start()
+        val lines = p.inputStream.bufferedReader().readLines().filter { !it.startsWith("-----") && it.isNotBlank() }
+        lines.map { it.take(260) }.distinct().takeLast(5).joinToString(" | ").ifEmpty { "沒有" }
+    } catch (e: Exception) {
+        "讀不到（${e.message}）"
+    }
+
+    /** 開始擷取；開不起來會丟例外 */
+    private fun openSink(): AudioRecord {
+        val p = policy ?: throw IllegalStateException("規則沒有註冊")
+        val rec = p.javaClass.getMethod("createAudioRecordSink", Class.forName("android.media.audiopolicy.AudioMix"))
+            .invoke(p, mix) as? AudioRecord ?: throw IllegalStateException("無法建立擷取")
+        try {
+            if (rec.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("擷取沒有初始化")
+            rec.startRecording()
+            if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IllegalStateException("擷取被系統擋住")
+        } catch (e: Throwable) {
+            rec.release()
+            throw e
+        }
+        return rec
+    }
+
+    private fun arm(ctx: Context?) {
         val int = Int::class.javaPrimitiveType!!
         val ruleCls = Class.forName("android.media.audiopolicy.AudioMixingRule")
         val rbCls = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
@@ -108,7 +176,7 @@ class FarService(private val base: Context) : Binder() {
 
         val polCls = Class.forName("android.media.audiopolicy.AudioPolicy")
         val pbCls = Class.forName("android.media.audiopolicy.AudioPolicy\$Builder")
-        val pb = pbCls.getConstructor(Context::class.java).newInstance(shell)
+        val pb = pbCls.getConstructor(Context::class.java).newInstance(ctx)
         pbCls.getMethod("addMix", mixCls).invoke(pb, m)
         val p = pbCls.getMethod("build").invoke(pb)
         val reg = AudioManager::class.java.getDeclaredMethod("registerAudioPolicyStatic", polCls)
@@ -132,18 +200,11 @@ class FarService(private val base: Context) : Binder() {
         }
     }
 
+    @Synchronized
     private fun start(pfd: ParcelFileDescriptor) {
-        arm()
+        armTested()
         run?.finish()
-        val p = policy!!
-        val rec = p.javaClass.getMethod("createAudioRecordSink", Class.forName("android.media.audiopolicy.AudioMix"))
-            .invoke(p, mix) as? AudioRecord ?: throw IllegalStateException("無法建立擷取（uid ${Process.myUid()}，${perms()}）")
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            rec.release()
-            throw IllegalStateException("擷取沒有初始化（uid ${Process.myUid()}，${perms()}）")
-        }
-        rec.startRecording()
-        run = Capture(rec, pfd).also { it.start() }
+        run = Capture(openSink(), pfd).also { it.start() }
     }
 
     private class Capture(private val rec: AudioRecord, pfd: ParcelFileDescriptor) : Thread("far") {

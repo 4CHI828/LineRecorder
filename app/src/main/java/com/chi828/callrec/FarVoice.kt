@@ -124,7 +124,7 @@ object FarVoice {
         val r = call(FarService.ARM)
         armed = r.isEmpty()
         error = r.ifEmpty { null }
-        RecLog.i(c, if (armed) "Shizuku 已準備好，用耳機時會錄對方的聲音" else "⚠ 這支手機沒辦法用 Shizuku 錄對方的聲音：$r")
+        RecLog.i(c, if (armed) "Shizuku 已準備好，用耳機時會錄對方的聲音" else "⚠ Shizuku 沒辦法錄對方的聲音：$r")
         changed()
     }
 
