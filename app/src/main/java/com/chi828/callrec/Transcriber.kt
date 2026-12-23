@@ -145,7 +145,7 @@ object Transcriber {
     // ───────────── 實際辨識 ─────────────
 
     /**
-     * 先轉成 16000 Hz 並把小聲的一方拉高，再切成每段約 25 秒，一段一段辨識。
+     * 先轉成 16000 Hz 並把小聲的一方拉高，再從停頓的地方切成一句一句辨識。
      * 有些手機的辨識程式會中途停住不回應，所以每段都有時間限制：先放慢再試一次，還是不行就跳過。
      * 除了準備聲音和餵資料，其他都在主執行緒。
      */
@@ -163,7 +163,7 @@ object Transcriber {
         private var parts: List<SpeechPrep.Part> = emptyList()
         private var gains = FloatArray(0)
         private var levels = FloatArray(0)    // 放大後的音量
-        private var bySentence = false        // 辨識程式講完一句就結束：改成一句一句給
+        private var raw = FloatArray(0)       // 原始音量
         private var retriedEmpty = -1         // 哪一段因為沒有結果重試過
         private var gaps = 0                  // 有人說話但沒有辨識出來的段數
         private val texts = java.util.TreeMap<Long, String>()     // 開始時間 → 文字
@@ -243,7 +243,8 @@ object Transcriber {
             val lv = meter.levels()
             gains = meter.finish()
             levels = FloatArray(lv.size) { lv[it] * gains.getOrElse(it) { 1f } }
-            parts = SpeechPrep.split(lv)
+            raw = lv
+            parts = SpeechPrep.sentences(levels, raw)
             totalMs = parts.filter { it.speech }.sumOf { it.ms }.coerceAtLeast(1)
         }
 
@@ -279,7 +280,7 @@ object Transcriber {
                 fails = 0
                 skipped = 0
                 gaps = 0
-                val again = missed.flatMap { SpeechPrep.sentences(levels, it.from, it.to) }
+                val again = missed.flatMap { SpeechPrep.sentences(levels, raw, it.from, it.to) }
                 RecLog.d(c, "回頭補 ${missed.size} 段沒有辨識出來的（切成 ${again.size} 句）")
                 missed.clear()
                 if (again.isEmpty()) { finish(null); return }
@@ -354,11 +355,6 @@ object Transcriber {
             }
         }
 
-        /** 已經送出、但辨識程式還沒拿走的聲音（毫秒；包含最後補的 0.5 秒靜音） */
-        private fun unreadMs(): Long = try {
-            readFd?.let { java.io.FileInputStream(it.fileDescriptor).available() / (SpeechPrep.RATE * 2 / 1000L) } ?: 0L
-        } catch (_: Exception) { 0L }
-
         private inner class Listener(val my: Int) : RecognitionListener {
             private fun live() = my == session && !over
             private fun first(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
@@ -385,9 +381,6 @@ object Transcriber {
             override fun onEndOfSegmentedSession() { if (live()) partDone() }
             override fun onResults(results: Bundle?) {
                 if (!live()) return
-                // 還沒聽完就結束：這種辨識程式一次只聽一句。改成一句一句給，這一段重來，才不會漏字
-                val part = parts[index]
-                if (!bySentence && part.ms - fedMs + unreadMs() > 1200) { splitBySentence(); return }
                 take(results)
                 partDone()
             }
@@ -396,20 +389,6 @@ object Transcriber {
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) partDone()
                 else partFailed(errorText(error))
             }
-        }
-
-        /** 從目前這一段開始，後面全部改成一句一句 */
-        private fun splitBySentence() {
-            close()
-            bySentence = true
-            RecLog.d(c, "$engine 一次只聽一句，改成一句一句辨識")
-            heard.setLength(0)
-            partial = ""
-            parts = parts.take(index) + parts.drop(index).filter { it.speech }.flatMap { SpeechPrep.sentences(levels, it.from, it.to) }
-            totalMs = parts.filter { it.speech }.sumOf { it.ms }.coerceAtLeast(1)
-            fedMs = 0
-            lastSign = System.currentTimeMillis()
-            main.postDelayed({ if (!over) startPart(0) }, 200)
         }
 
         private fun close() {
@@ -492,6 +471,8 @@ object Transcriber {
             over = true
             close()
             Thread { pcm.delete() }.start()
+            // 電話開頭的「喂」常被寫成「餵」
+            texts.entries.forEach { e -> e.setValue(e.value.replace(Regex("餵{2,}")) { "喂".repeat(it.value.length) }.replace(Regex("^餵(?=[，。,？?！! ]|$)"), "喂")) }
             val body = texts.entries.joinToString("\n") { "[${fmtDur(it.key)}] ${it.value}" }
             val note = listOfNotNull(
                 if (!complete) "只轉了前面一部分" else null, if (skipped + gaps > 0) "有 ${skipped + gaps} 段聽不出內容" else null

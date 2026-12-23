@@ -39,22 +39,71 @@ object SpeechPrep {
     }
 
     /**
-     * 切成一句一句：中間停頓超過 0.6 秒就分開，每句最多 14 秒。給「講完一句就結束」的辨識程式用，才不會漏掉後面的。
-     * levels 是放大後的音量，from～to 以外的不管。
+     * 切成一句一句，每句約 1.5～8 秒。電話一來一往常常只停 0.3 秒，整段丟給辨識程式容易只回第一句。
+     * levels 是放大後的音量（用來判斷有沒有人說話），raw 是原始音量（用來找停頓），from～to 以外的不管。
      */
-    fun sentences(levels: FloatArray, from: Int = 0, to: Int = levels.size): List<Part> {
+    fun sentences(levels: FloatArray, raw: FloatArray, from: Int = 0, to: Int = levels.size): List<Part> {
+        // 先去掉長時間沒人說話的部分
         val on = ArrayList<IntArray>()
         for (i in from until to) if (levels[i] > 0.012f) {
             val last = on.lastOrNull()
             if (last != null && i - last[1] <= 60) last[1] = i + 1 else on += intArrayOf(i, i + 1)
         }
+        val quiet = pauses(raw)
         val out = ArrayList<Part>()
         for ((k, u) in on.withIndex()) {
             if (u[1] - u[0] < 15) continue                               // 不到 0.15 秒：雜音
-            val a = maxOf(from, if (k > 0) on[k - 1][1] else 0, u[0] - 25)      // 前後多留 0.25 秒，字頭字尾才不會被切掉
+            var a = maxOf(from, if (k > 0) on[k - 1][1] else 0, u[0] - 25)      // 前後多留 0.25 秒，字頭字尾才不會被切掉
             val b = minOf(to, if (k + 1 < on.size) on[k + 1][0] else to, u[1] + 25)
-            if (b - a <= 1400) out += Part(a, b, true)
-            else split(levels.copyOfRange(a, b), 7, 14).forEach { out += Part(a + it.from, a + it.to, true) }
+            while (b - a > 200) {
+                val limit = minOf(a + 800, b - 40)
+                // 1.5 秒之後第一個停頓的中間；8 秒內都沒停頓就切在最安靜的地方
+                var cut = -1
+                var i = a + 150
+                while (i < limit) {
+                    if (!quiet[i]) { i++; continue }
+                    var e = i
+                    while (e < b && quiet[e]) e++
+                    var s = i
+                    while (s > a && quiet[s - 1]) s--
+                    if (e - s >= 18) { cut = maxOf((s + e) / 2, a + 100); break }
+                    i = e
+                }
+                if (cut < 0) {
+                    if (b - a <= 800) break
+                    var best = Float.MAX_VALUE
+                    for (p in a + 400 until a + 790) { val v = raw[p - 1] + raw[p] + raw[p + 1]; if (v < best) { best = v; cut = p } }
+                }
+                if (cut >= b - 30) break
+                out += Part(a, cut, true)
+                a = cut
+            }
+            out += Part(a, b, true)
+        }
+        return out
+    }
+
+    /** 每一格是不是停頓：比前後 1.5 秒內最大聲的小 14 dB 以上 */
+    private fun pauses(raw: FloatArray): BooleanArray {
+        val n = raw.size
+        val soft = FloatArray(n) { i ->
+            var s = 0f
+            val a = maxOf(0, i - 2)
+            val b = minOf(n - 1, i + 2)
+            for (k in a..b) s += raw[k]
+            s / (b - a + 1)
+        }
+        // 滑動最大值
+        val q = java.util.ArrayDeque<Int>()
+        val out = BooleanArray(n)
+        var next = 0
+        for (i in 0 until n) {
+            while (next < n && next <= i + 150) {
+                while (q.isNotEmpty() && soft[q.peekLast()] <= soft[next]) q.pollLast()
+                q.addLast(next++)
+            }
+            while (q.peekFirst() < i - 150) q.pollFirst()
+            out[i] = soft[i] < soft[q.peekFirst()] * 0.2f
         }
         return out
     }
