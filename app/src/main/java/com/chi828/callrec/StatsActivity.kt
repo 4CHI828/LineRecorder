@@ -84,7 +84,7 @@ class StatsActivity : BaseActivity() {
         rangeBtns.forEach { Ui.tint(it, if (it.tag == rangeDays) Ui.GREEN else Ui.GRAY) }
         body.removeAllViews()
         val from = if (rangeDays == 0) 0L else startOfDay(rangeDays - 1)
-        val recs = all.filter { it.dateSec >= from && !(it.name.contains("（片段") || it.name.contains("_片段")) }
+        val recs = all.filter { it.dateSec >= from && !RecInfo.isClip(it.name) }
 
         if (recs.isEmpty()) {
             body.addView(Ui.note(this, "這段時間沒有錄音"))

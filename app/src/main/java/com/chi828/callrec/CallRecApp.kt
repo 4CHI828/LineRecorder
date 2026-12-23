@@ -9,6 +9,7 @@ class CallRecApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        FarVoice.init(this)
         // 上次錄到一半被關掉的錄音，趁現在救回來
         Thread {
             try { Vault.recover(this) } catch (e: Exception) { RecLog.i(this, "⚠ 救回錄音時出錯：${e.message}") }

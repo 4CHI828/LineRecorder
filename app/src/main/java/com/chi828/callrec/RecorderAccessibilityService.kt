@@ -103,7 +103,7 @@ class RecorderAccessibilityService : AccessibilityService() {
     internal var recStart = 0L
     private var maxAmp = 0
     @Volatile internal var lastAmp = 0
-    internal var currentRoute = ""
+    @Volatile internal var currentRoute = ""
     private var heardSound = false
     private var openingFallback = false           // 開頭換過音源，有聲音就記住
     private var lastSoundAt = 0L
@@ -472,11 +472,28 @@ class RecorderAccessibilityService : AccessibilityService() {
         routeCandidate = currentRoute
         WidgetProvider.refresh(this)
         RecLog.i(this, "🔴 開始錄音：$whoText · ${Prefs.sourceName(currentSource)} · $currentRoute")
+        startFar(ses, app)
         showOverlay()
         if (Prefs.notify(this)) Notifier.show(this, whoText, recStart)
         RecTileService.refresh(this)
         h.removeCallbacks(levelCheck)
         h.postDelayed(levelCheck, 500)
+    }
+
+    private fun onHeadset() = currentRoute == "藍芽耳機" || currentRoute == "有線耳機"
+
+    /** 開著 Shizuku 功能時，另外抓對方的聲音（中途才接耳機也會用到，所以每通都抓） */
+    private fun startFar(ses: RecSession, app: String?) {
+        if (!Prefs.farVoice(this) || app == CallState.PHONE || (isManual && app == null)) return
+        if (!FarVoice.ready) {
+            FarVoice.connect()
+            if (onHeadset()) {
+                RecLog.i(this, "⚠ Shizuku 沒有準備好，這通用耳機可能只錄得到自己")
+                Notifier.showAlert(this, "這通用耳機可能只錄得到自己。請打開 Shizuku 按啟動，或把聲音切回手機", "⚠️ Shizuku 沒有在執行")
+            }
+            return
+        }
+        FarVoice.start(ses.dir, { position() }, { onHeadset() })
     }
 
     /** 開始錄新的一段。用 ADTS 格式：邊錄邊寫，中途斷掉前面的也還在 */
@@ -532,6 +549,7 @@ class RecorderAccessibilityService : AccessibilityService() {
     private fun switchSegment(src: Int, drop: Boolean = false): Boolean {
         val ses = session ?: return false
         closeSegment(drop)
+        if (drop) FarVoice.restart()
         val order = if (Prefs.autoFallback(this)) listOf(src) + Prefs.SOURCES.map { it.first }.filter { it != src } else listOf(src)
         for (s in order) if (openSegment(ses, s)) {
             lastRestartAt = System.currentTimeMillis()
@@ -674,6 +692,9 @@ class RecorderAccessibilityService : AccessibilityService() {
         val ses = session ?: return
         closeSegment(drop = false)
         session = null
+        val farPeak = FarVoice.stop()
+        if (farPeak >= 0 && onHeadset()) RecLog.i(this,
+            if (farPeak >= 150) "Shizuku 錄到對方的聲音（最大音量 $farPeak）" else "⚠ Shizuku 沒有錄到對方的聲音（最大音量 $farPeak）")
         try { wakeLock?.release() } catch (_: Exception) {}
 
         val ctx = applicationContext

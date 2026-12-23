@@ -32,7 +32,10 @@ object RecInfo {
         return !c.endsWith(" 通話") && c != RecorderAccessibilityService.MANUAL_LABEL
     }
 
-    fun isClip(fileName: String) = fileName.contains("（片段") || fileName.contains("_片段")
+    /** 截取的片段或放大過的複本：統計時不重複算 */
+    fun isClip(fileName: String) = isLouder(fileName) || fileName.contains("（片段") || fileName.contains("_片段")
+
+    fun isLouder(fileName: String) = fileName.contains("（放大）") || fileName.contains("_放大_")
 
     /** 通話軟體的 App 圖示；電話、手動錄音、找不到的回傳 null（改用頭像） */
     fun appIcon(c: Context, label: String): Drawable? {

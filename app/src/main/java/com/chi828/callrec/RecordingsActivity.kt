@@ -541,6 +541,7 @@ class RecordingsActivity : BaseActivity() {
             "備註" to { noteDialog(rec) },
             "重新命名" to { renameDialog(rec) },
             "截取片段" to { clipDialog(rec) },
+            "放大小聲的一方（另存一份）" to { makeLouder(rec) },
             "標籤" to { tagDialog(listOf(rec)) },
             (if (transcripts.containsKey(rec.id)) "查看逐字稿" else "轉成文字（實驗）") to { transcribe(rec) },
             "多選" to { toggleSelect(rec) },
@@ -556,6 +557,50 @@ class RecordingsActivity : BaseActivity() {
             .setTitle(caller)
             .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
             .show()
+    }
+
+    /** 把小聲的一方放大另存新檔，原始檔不動 */
+    private fun makeLouder(rec: Storage.Rec) {
+        if (RecInfo.isLouder(rec.name)) {
+            Toast.makeText(this, "這份已經放大過了", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val base = rec.name.removeSuffix(".m4a")
+        val stamp = if (base.length >= 19) base.takeLast(19)
+        else SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.TAIWAN).format(Date(rec.dateSec * 1000))
+        val who = if (RecInfo.hasCaller(rec.name)) "${RecInfo.callerOf(rec.name)}（放大）" else "放大"
+        val name = Storage.safe("${base.substringBefore('_')}_${who}_$stamp") + ".m4a"
+        val ctx = applicationContext
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        val box = LinearLayout(this).apply {
+            setPadding(dp(24), dp(16), dp(24), 0)
+            addView(bar, LinearLayout.LayoutParams(-1, -2))
+        }
+        val dlg = AlertDialog.Builder(this).setTitle("放大小聲的一方…").setView(box).setCancelable(false)
+            .setNegativeButton("停止") { _, _ -> stop.set(true) }.show()
+        Thread {
+            val out = Louder.make(ctx, rec.uri, name, { p -> runOnUiThread { bar.progress = p } }, { stop.get() })
+            if (out != null) try {
+                val id = android.content.ContentUris.parseId(out)
+                Meta.setMarks(ctx, id, Meta.marks(ctx, rec.id))
+                Meta.setTags(ctx, id, Meta.tags(ctx, rec.id))
+            } catch (_: Exception) {
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                try { dlg.dismiss() } catch (_: Exception) {}
+                when {
+                    out != null -> {
+                        RecLog.i(ctx, "已放大另存：${RecInfo.callerOf(rec.name)}")
+                        Toast.makeText(this, "已另存一份放大版", Toast.LENGTH_SHORT).show()
+                        pendingPlay = out.toString()
+                        reload()
+                    }
+                    !stop.get() -> Toast.makeText(this, "放大失敗，請看運作紀錄", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun textDialog(title: String, init: String, hint: String, multi: Boolean, onOk: (String) -> Unit) {

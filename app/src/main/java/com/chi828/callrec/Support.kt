@@ -58,6 +58,10 @@ object Prefs {
     fun recordUnknown(c: Context) = sp(c).getBoolean("recordUnknown", true)
     fun setRecordUnknown(c: Context, v: Boolean) = sp(c).edit().putBoolean("recordUnknown", v).apply()
 
+    /** 用耳機通話時透過 Shizuku 錄對方聲音（實驗） */
+    fun farVoice(c: Context) = sp(c).getBoolean("farVoice", false)
+    fun setFarVoice(c: Context, v: Boolean) = sp(c).edit().putBoolean("farVoice", v).apply()
+
     fun autoFallback(c: Context) = sp(c).getBoolean("autoFallback", true)
     fun setAutoFallback(c: Context, v: Boolean) = sp(c).edit().putBoolean("autoFallback", v).apply()
 

@@ -151,7 +151,7 @@ class ContactActivity : BaseActivity() {
             add(RecInfo.appOf(r.name))
             if (Meta.starred(this@ContactActivity, r.id)) add("★")
             if (tags.isNotEmpty()) add(tags.joinToString(" ") { "#$it" })
-            if (RecInfo.isClip(r.name)) add("片段")
+            if (RecInfo.isLouder(r.name)) add("放大") else if (RecInfo.isClip(r.name)) add("片段")
             if (note != null) add(note)
         }.joinToString(" · ")
         mid.addView(TextView(this).apply { text = sub; textSize = 12.5f; setTextColor(Ui.muted(this@ContactActivity)) })

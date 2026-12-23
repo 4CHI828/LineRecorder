@@ -112,12 +112,39 @@ object Vault {
             }
         }
         if (ms <= 0) return 0
+        addFarVoice(c, s, segs, target)
         if (!Storage.finish(c, target, s.fileName)) return failed(c, s, "無法完成檔案")
         if (s.marks.isNotEmpty()) {
             try { Meta.setMarks(c, android.content.ContentUris.parseId(target), s.marks.map { it.coerceIn(0, ms) }) } catch (_: Exception) {}
         }
         s.dir.deleteRecursively()
         return ms
+    }
+
+    /** 有 Shizuku 抓到的對方聲音就混進去；失敗時保留只有麥克風的版本 */
+    private fun addFarVoice(c: Context, s: RecSession, segs: List<File>, target: Uri) {
+        val far = File(s.dir, FarVoice.FILE)
+        if (far.length() < 32000) return
+        val out = File(s.dir, "mix.m4a")
+        out.delete()
+        var touched = false
+        // 長通話要處理一陣子，別讓手機睡著
+        val lock = try {
+            c.getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "callrec:mix").apply { acquire(20 * 60 * 1000L) }
+        } catch (_: Exception) { null }
+        try {
+            if (!Louder.mixFar(c, target, far, out)) return
+            touched = true
+            val o = c.contentResolver.openOutputStream(target, "rwt") ?: throw IllegalStateException("無法開啟檔案")
+            o.use { d -> out.inputStream().use { it.copyTo(d) } }
+            RecLog.i(c, "已加入 Shizuku 錄到的對方聲音")
+        } catch (e: Exception) {
+            RecLog.i(c, "⚠ 對方聲音合成失敗，只保留麥克風的錄音：${e.javaClass.simpleName} ${e.message ?: ""}")
+            if (touched) mux(c, segs, target)
+        } finally {
+            try { if (lock?.isHeld == true) lock.release() } catch (_: Exception) {}
+        }
     }
 
     private fun failed(c: Context, s: RecSession, why: String): Long {

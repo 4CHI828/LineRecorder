@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaPlayer
+import android.media.audiofx.DynamicsProcessing
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -31,7 +32,7 @@ object PlayerHub {
     private var silent: List<Pair<Long, Long>> = emptyList()
     var marks: List<Long> = emptyList()
         private set
-    private var enhancer: android.media.audiofx.LoudnessEnhancer? = null
+    private var enhancer: android.media.audiofx.AudioEffect? = null
     var skippedMs = 0L
         private set
 
@@ -139,21 +140,29 @@ object PlayerHub {
         changed()
     }
 
-    /** 小聲放大：用系統的 LoudnessEnhancer 提高音量（不改原始檔） */
+    /** 小聲放大：只把小聲的部分拉高，大聲的維持差不多（不改原始檔） */
     fun applyBoost(c: Context) {
         val p = player ?: return
-        val on = Prefs.boost(c)
         try {
-            if (on) {
-                val e = enhancer ?: android.media.audiofx.LoudnessEnhancer(p.audioSessionId).also { enhancer = it }
-                e.setTargetGain(1200)
-                e.enabled = true
-            } else {
-                enhancer?.enabled = false
-            }
-        } catch (_: Exception) {
+            val e = enhancer ?: if (Prefs.boost(c)) makeBooster(p.audioSessionId).also { enhancer = it } else return
+            e.enabled = Prefs.boost(c)
+        } catch (e: Exception) {
+            RecLog.d(c, "放大無法啟用：${e.message}")
         }
-        changed()
+    }
+
+    private fun makeBooster(session: Int): android.media.audiofx.AudioEffect = try {
+        val cfg = DynamicsProcessing.Config.Builder(
+            DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION, 1, false, 0, true, 1, false, 0, true
+        ).build()
+        DynamicsProcessing(0, session, cfg).apply {
+            // -45 dB 的小聲 → 約 -17 dB；-12 dB 的大聲 → 約 -11 dB；比 -70 dB 還小的雜音不放大
+            setMbcBandAllChannelsTo(0, DynamicsProcessing.MbcBand(true, 20000f, 5f, 150f, 6f, -45f, 6f, -70f, 3f, 0f, 28f))
+            setLimiterAllChannelsTo(DynamicsProcessing.Limiter(true, true, 0, 1f, 60f, 10f, -2f, 0f))
+        }
+    } catch (_: Exception) {
+        // 手機不支援時用整段加大
+        android.media.audiofx.LoudnessEnhancer(session).apply { setTargetGain(2000) }
     }
 
     fun cycleSpeed() {
@@ -397,7 +406,7 @@ class PlayerBar(
         val on = !Prefs.boost(act)
         Prefs.setBoost(act, on)
         PlayerHub.applyBoost(act)
-        Toast.makeText(act, if (on) "小聲放大：開（不會改到原始檔）" else "小聲放大：關", Toast.LENGTH_SHORT).show()
+        Toast.makeText(act, if (on) "小聲放大：開，只拉高小聲的部分" else "小聲放大：關", Toast.LENGTH_SHORT).show()
         refresh()
     }
 

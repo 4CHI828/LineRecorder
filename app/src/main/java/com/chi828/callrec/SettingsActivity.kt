@@ -63,7 +63,14 @@ class SettingsActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
+        FarVoice.onChange = { refresh() }
+        FarVoice.connect()
         refresh()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        FarVoice.onChange = null
     }
 
     @Deprecated("Deprecated in Java")
@@ -93,6 +100,15 @@ class SettingsActivity : BaseActivity() {
             { Prefs.SOURCES.indexOfFirst { s -> s.first == Prefs.btSource(this) } + 1 }, listOf("跟一般相同") + sourceShort) {
             Prefs.setBtSource(this, if (it == 0) -1 else Prefs.SOURCES[it - 1].first)
         }
+        actionRow(rec, R.drawable.ic_users, "耳機通話錄對方（實驗）", "透過 Shizuku，藍芽耳機也錄得到對方", {
+            when (FarVoice.state(this)) {
+                FarVoice.State.READY -> "開"
+                FarVoice.State.CONNECTING -> "連線中"
+                FarVoice.State.FAILED -> "不支援"
+                FarVoice.State.OFF -> "關"
+                else -> if (Prefs.farVoice(this)) "未啟動" else "關"
+            }
+        }) { farDialog() }
         switchRow(rec, R.drawable.ic_refresh, "錄不到聲音時自動換音源", "找到能用的會記住", { Prefs.autoFallback(this) }) { Prefs.setAutoFallback(this, it) }
         choiceRow(rec, R.drawable.ic_delay, "接通後延遲開始", Prefs.DELAYS.map { if (it == 0) "立即" else "${it / 1000.0} 秒" },
             { Prefs.DELAYS.indexOf(Prefs.startDelayMs(this)).coerceAtLeast(0) }) {
@@ -122,7 +138,7 @@ class SettingsActivity : BaseActivity() {
         }
 
         val play = group("播放")
-        switchRow(play, R.drawable.ic_boost, "小聲放大", "播放時把聲音放大，不會改到原始檔", { Prefs.boost(this) }) {
+        switchRow(play, R.drawable.ic_boost, "小聲放大", "播放時只拉高小聲的部分，例如藍芽通話的對方", { Prefs.boost(this) }) {
             Prefs.setBoost(this, it)
             PlayerHub.applyBoost(this)
         }
@@ -331,6 +347,56 @@ class SettingsActivity : BaseActivity() {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    /** 依目前狀態告訴使用者下一步 */
+    private fun farDialog() {
+        val b = AlertDialog.Builder(this).setTitle("耳機通話錄對方（實驗）")
+        when (FarVoice.state(this)) {
+            FarVoice.State.NOT_INSTALLED -> b.setMessage(
+                "用耳機時，對方的聲音不經過手機喇叭，一般錄音只收得到自己。裝 Shizuku 之後，可以直接從系統拿到對方的聲音。\n\n" +
+                    "請先安裝 Shizuku（免費），照它的說明用「無線偵錯」啟動，再回到這裡。\n\n" +
+                    "Shizuku 會給授權的 App 比較高的權限，請只授權你信任的 App。")
+                .setPositiveButton("下載 Shizuku") { _, _ -> openUrl("https://shizuku.rikka.app/download/") }
+                .setNegativeButton("取消", null)
+            FarVoice.State.NOT_RUNNING -> b.setMessage("Shizuku 沒有在執行。請打開 Shizuku 按「啟動」，再回到這裡。\n\n手機重新開機後要再啟動一次。")
+                .setPositiveButton("打開 Shizuku") { _, _ ->
+                    packageManager.getLaunchIntentForPackage(FarVoice.SHIZUKU_PKG)?.let { startActivity(it) }
+                }
+                .setNegativeButton("取消", null)
+            FarVoice.State.NO_PERMISSION -> b.setMessage("Shizuku 已經在執行，還要允許這個 App 使用它。")
+                .setPositiveButton("授權") { _, _ -> Prefs.setFarVoice(this, true); FarVoice.requestPermission() }
+                .setNegativeButton("取消", null)
+            FarVoice.State.OFF -> b.setMessage("Shizuku 已經準備好，可以打開了。")
+                .setPositiveButton("打開") { _, _ -> FarVoice.setEnabled(this, true) }
+                .setNegativeButton("取消", null)
+            FarVoice.State.CONNECTING -> b.setMessage("正在連線，請稍等幾秒再點一次。")
+                .setPositiveButton("知道了") { _, _ -> FarVoice.connect() }
+                .setNegativeButton("關閉功能") { _, _ -> FarVoice.setEnabled(this, false) }
+            FarVoice.State.FAILED -> b.setMessage("這支手機沒辦法使用：\n${FarVoice.lastError}\n\n原本的錄音不受影響。")
+                .setPositiveButton("再試一次") { _, _ -> FarVoice.setEnabled(this, true) }
+                .setNegativeButton("關閉功能") { _, _ -> FarVoice.setEnabled(this, false) }
+            FarVoice.State.READY -> b.setMessage("已準備好。用耳機通話時會另外錄對方的聲音，錄完自動合在一起。\n\n按「測試」會播 2 秒嗶聲，確認手機支援。")
+                .setPositiveButton("測試") { _, _ ->
+                    val app = applicationContext
+                    Toast.makeText(this, "測試中…", Toast.LENGTH_SHORT).show()
+                    Thread {
+                        val (ok, msg) = FarVoice.selfTest(app)
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) AlertDialog.Builder(this)
+                                .setTitle(if (ok) "✅ 測試成功" else "❌ 測試失敗").setMessage(msg)
+                                .setPositiveButton("知道了", null).show()
+                        }
+                    }.start()
+                }
+                .setNeutralButton("關閉功能") { _, _ -> FarVoice.setEnabled(this, false) }
+                .setNegativeButton("返回", null)
+        }
+        b.show()
+    }
+
+    private fun openUrl(u: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } catch (_: Exception) {}
     }
 
     private fun editTags() {
