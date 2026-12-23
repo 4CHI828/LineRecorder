@@ -137,7 +137,7 @@ object Vault {
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "callrec:mix").apply { acquire(20 * 60 * 1000L) }
         } catch (_: Exception) { null }
         try {
-            if (!Louder.mixFar(c, target, far, out)) return
+            if (!Louder.mixFar(c, target, far, out, phone = s.app == CallState.PHONE)) return
             touched = true
             val o = c.contentResolver.openOutputStream(target, "rwt") ?: throw IllegalStateException("無法開啟檔案")
             o.use { d -> out.inputStream().use { it.copyTo(d) } }

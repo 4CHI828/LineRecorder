@@ -59,8 +59,10 @@ object FarDsp {
         return n / 2
     }
 
-    /** 先看整通：回傳 (最大音量, 每一格的放大倍率) */
-    fun scan(ins: InputStream): Pair<Int, FloatArray> {
+    /** 整通的最大音量、每一格（10 毫秒）的放大倍率和音量 */
+    class Scan(val peak: Int, val gains: FloatArray, val levels: FloatArray)
+
+    fun scan(ins: InputStream): Scan {
         val m = Leveler.Meter(RATE)
         val s = ShortArray(8192)
         var peak = 0
@@ -70,11 +72,46 @@ object FarDsp {
             for (i in 0 until n) { val a = kotlin.math.abs(s[i].toInt()); if (a > peak) peak = a }
             m.add(s, n)
         }
-        return peak to m.finish(maxFloorDb = -60f)
+        return Scan(peak, m.finish(maxFloorDb = -60f), m.levels())
+    }
+
+    /**
+     * 線路的聲音裡有沒有自己：麥克風大聲（自己在講話）的時候，線路大多也有聲音，就是有。
+     * 只看線路有訊號的時段；自己講太少、看不出來時當作沒有（兩邊都留著比較安全）。
+     */
+    fun includesMe(mic: FloatArray, far: FloatArray): Boolean {
+        val zone = activeZone(far)
+        val n = minOf(mic.size, far.size)
+        val micIn = (0 until n).filter { zone[it] }.map { mic[it] }.sorted()
+        if (micIn.isEmpty()) return false
+        val loud = maxOf(micIn[(micIn.size * 95 / 100).coerceAtMost(micIn.size - 1)] * 0.3f, 0.006f)
+        val farOn = far.filter { it > 0f }.sorted().let { if (it.isEmpty()) return false else maxOf(it[it.size * 95 / 100] * 0.1f, 0.002f) }
+        var mine = 0
+        var both = 0
+        for (i in 0 until n) if (zone[i] && mic[i] > loud) {
+            mine++
+            if ((maxOf(0, i - 20)..minOf(far.size - 1, i + 20)).any { far[it] > farOn }) both++
+        }
+        return mine >= 100 && both >= mine * 0.8
+    }
+
+    /** 線路有訊號的時段（前後 0.5 秒內有非零的聲音） */
+    fun activeZone(far: FloatArray): BooleanArray {
+        val out = BooleanArray(far.size)
+        var last = -1000
+        for (i in far.indices) { if (far[i] > 0f) last = i; if (i - last <= 50) out[i] = true }
+        last = Int.MAX_VALUE / 2
+        for (i in far.indices.reversed()) { if (far[i] > 0f) last = i; if (last - i <= 50) out[i] = true }
+        return out
     }
 
     /** 把對方的聲音依時間加到麥克風的聲音上（取樣率不同時內插） */
-    class Mixer(private val far: InputStream, gains: FloatArray, private val micRate: Int) {
+    class Mixer(
+        private val far: InputStream, gains: FloatArray, private val micRate: Int,
+        private val replace: BooleanArray? = null,      // 這些格不要麥克風的聲音
+    ) {
+        private var micGain = 1f
+        private val step = 100f / micRate               // 10 毫秒內淡入淡出
         private val ap = Leveler.Applier(RATE, gains)
         private val buf = ShortArray(4096)
         private var len = 0
@@ -101,7 +138,11 @@ object FarDsp {
                 val f = (num % micRate).toFloat() / micRate
                 val b = at(idx + 1)
                 val a = at(idx)
-                s[i] = (s[i] + a + (b - a) * f).coerceIn(-32768f, 32767f).toInt().toShort()
+                if (replace != null) {
+                    val want = if (replace.getOrElse((pos * 100 / micRate).toInt()) { false }) 0f else 1f
+                    micGain = if (want > micGain) minOf(want, micGain + step) else maxOf(want, micGain - step)
+                }
+                s[i] = (s[i] * micGain + a + (b - a) * f).coerceIn(-32768f, 32767f).toInt().toShort()
                 pos++
             }
         }

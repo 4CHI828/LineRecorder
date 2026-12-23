@@ -41,6 +41,12 @@ object FarVoice {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private fun changed() { main.post { onChange?.invoke() } }
 
+    /** 已經連上（普通電話只需要連上，不用事先註冊） */
+    val connected: Boolean get() = binder?.isBinderAlive == true
+    /** 正在抓、而且已經有聲音 */
+    val hasSound: Boolean get() = (capture?.peak ?: 0) >= 150
+    /** 目前錄的是哪一種線路 */
+    fun source(): String = call(FarService.INFO)
     val ready: Boolean get() = armed && binder?.isBinderAlive == true
     val lastError: String? get() = error
 
@@ -150,18 +156,18 @@ object FarVoice {
      * 開始抓對方的聲音，寫進 dir/far.pcm。position 是目前錄到第幾毫秒，用來對齊時間；
      * headset 是目前是不是用耳機：用聽筒或擴音時麥克風本來就錄得到，填靜音，免得重複。
      */
-    fun start(dir: File, position: () -> Long, headset: () -> Boolean): Boolean {
+    fun start(dir: File, cell: Boolean, position: () -> Long, headset: () -> Boolean): Boolean {
         val c = app ?: return false
         stop()
-        val cap = open(c) { ins -> Capture(ins, File(dir, FILE), position, headset) } ?: return false
+        val cap = open(c, if (cell) FarService.START_CELL else FarService.START) { ins -> Capture(ins, File(dir, FILE), position, headset) } ?: return false
         capture = cap
         cap.start()
         return true
     }
 
-    private fun <T> open(c: Context, make: (ParcelFileDescriptor.AutoCloseInputStream) -> T): T? {
+    private fun <T> open(c: Context, code: Int = FarService.START, make: (ParcelFileDescriptor.AutoCloseInputStream) -> T): T? {
         val pipe = try { ParcelFileDescriptor.createPipe() } catch (_: Exception) { return null }
-        val r = call(FarService.START, pipe[1])
+        val r = call(code, pipe[1])
         try { pipe[1].close() } catch (_: Exception) {}
         if (r.isNotEmpty()) {
             try { pipe[0].close() } catch (_: Exception) {}

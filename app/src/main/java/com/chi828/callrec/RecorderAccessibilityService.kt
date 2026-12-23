@@ -496,8 +496,9 @@ class RecorderAccessibilityService : AccessibilityService() {
 
     /** 開著 Shizuku 功能時，另外抓對方的聲音（中途才接耳機也會用到，所以每通都抓） */
     private fun startFar(ses: RecSession, app: String?) {
-        if (!Prefs.farVoice(this) || app == CallState.PHONE || (isManual && app == null)) return
-        if (!FarVoice.ready) {
+        if (!Prefs.farVoice(this) || (isManual && app == null)) return
+        val cell = app == CallState.PHONE
+        if (if (cell) !FarVoice.connected else !FarVoice.ready) {
             FarVoice.connect()
             if (onHeadset()) {
                 RecLog.i(this, "⚠ Shizuku 沒有準備好，這通用耳機可能只錄得到自己")
@@ -505,7 +506,7 @@ class RecorderAccessibilityService : AccessibilityService() {
             }
             return
         }
-        FarVoice.start(ses.dir, { position() }, { onHeadset() })
+        FarVoice.start(ses.dir, cell, { position() }, { onHeadset() })
     }
 
     /** 開始錄新的一段。用 ADTS 格式：邊錄邊寫，中途斷掉前面的也還在 */
@@ -615,7 +616,8 @@ class RecorderAccessibilityService : AccessibilityService() {
             if (silent < 5000) return
             RecLog.i(this, "⚠ ${Prefs.sourceName(currentSource)} 錄 5 秒都沒聲音${silencedText(r)}，改用 ${Prefs.sourceName(next)}")
             openingFallback = true
-            switchSegment(next, drop = true)
+            // Shizuku 那邊已經錄到聲音時不能丟，不然時間會對不上
+            switchSegment(next, drop = !FarVoice.hasSound)
             return
         }
         // 錄到一半變沒聲音：先重開同一個音源，再輪流換；間隔越來越長（10、20、40…最多 160 秒）
@@ -709,9 +711,10 @@ class RecorderAccessibilityService : AccessibilityService() {
         val ses = session ?: return
         closeSegment(drop = false)
         session = null
+        val farSource = if (currentApp == CallState.PHONE && FarVoice.hasSound) "電話線路：${FarVoice.source()}，" else ""
         val farPeak = FarVoice.stop()
         if (farPeak >= 0 && onHeadset()) RecLog.i(this,
-            if (farPeak >= 150) "Shizuku 錄到對方的聲音（最大音量 $farPeak）" else "⚠ Shizuku 沒有錄到對方的聲音（最大音量 $farPeak）")
+            if (farPeak >= 150) "Shizuku 錄到對方的聲音（${farSource}最大音量 $farPeak）" else "⚠ Shizuku 沒有錄到對方的聲音（最大音量 $farPeak）")
         try { wakeLock?.release() } catch (_: Exception) {}
 
         val ctx = applicationContext
@@ -730,7 +733,7 @@ class RecorderAccessibilityService : AccessibilityService() {
                 RecLog.i(this, "⚠ 沒抓到對方名字（${CallState.labelOf(app)}）— 通知：${CallState.lastNotifDebug ?: "沒有通話通知"}；畫面：${lastScreenDebug.ifEmpty { "沒讀到" }}")
             }
             ses.save()
-            val heard = heardSound
+            val heard = heardSound || farPeak >= 150
             val detail = "${Prefs.sourceName(currentSource)}" + if (heard) " · 最大音量 $maxAmp" else ""
             val reasonText = if (reason == "通話結束") "" else "（$reason）"
             Thread {
