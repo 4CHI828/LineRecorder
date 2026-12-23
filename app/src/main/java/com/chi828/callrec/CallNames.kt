@@ -12,6 +12,7 @@ object CallNames {
         "calling", "ringing", "connecting", "call", "mute", "speaker", "video", "camera", "audio", "encrypted",
         "end-to-end", "message", "bluetooth", "decline", "answer", "invite", "facebook", "http", "microphone", "turn on", "turn off",
         "earpiece", "headset", "share screen",
+        "點選", "點一下", "點擊", "輕觸", "滑動", "点击", "轻触", "忽略", "稍後", "提醒", "封鎖", "檢舉", "查看", "號碼", "号码", "sim 卡", "sim卡",
     )
     /** 整段剛好是這些字才不算人名（名字裡可能出現，不能用「包含」） */
     private val WHOLE = setOf(
@@ -28,6 +29,45 @@ object CallNames {
         val low = t.lowercase()
         return low !in WHOLE && PARTS.none { low.contains(it) }
     }
+
+    private val OVER = listOf("未接", "missed", "已取消", "已結束", "已结束", "通話結束", "通话结束", "call ended", "無人接聽", "无人接听", "沒有接聽")
+
+    /** 「未接來電」「通話已結束」這種通知：不是正在進行的通話，留在通知欄會害下一通套錯名字 */
+    fun isOverText(s: String): Boolean = s.lowercase().let { t -> OVER.any { t.contains(it) } }
+
+    /** 電話通知的標題能不能當名字：像人名，或是電話號碼 */
+    fun isPhoneName(s: String?, apps: Collection<String>): Boolean {
+        val t = s?.trim() ?: return false
+        if (':' !in t && '：' !in t && t.count { it.isDigit() } >= 3 && t.all { it.isDigit() || it in "+-() #*" }) return true
+        return isNameLike(t, apps)
+    }
+
+    private val MIC_TEXT = Regex("(關閉|開啟|关闭|开启)(麥克風|麦克风)|^靜音$|^静音$|^取消靜音$|^mute$|^unmute$", RegexOption.IGNORE_CASE)
+    private val MIC = listOf("麥克風", "麦克风", "靜音", "静音", "microphone", "mute")
+    private val SPEAKER = listOf("擴音", "扩音", "喇叭", "免持", "speaker")
+    private val END = listOf("結束", "结束", "掛斷", "挂断", "拒絕", "拒绝", "接聽", "接听", "end call", "hang up", "decline", "answer")
+
+    /**
+     * 目前畫面是不是通話畫面。用橫幅接聽時，後面可能還停在聊天列表或別人的聊天室，不能從那裡抓名字。
+     * texts = 畫面上看得到的字，descs = 按鈕的說明文字。
+     */
+    fun isCallScreen(texts: List<String>, descs: List<String>): Boolean {
+        if (texts.any { MIC_TEXT.containsMatchIn(it.trim()) }) return true
+        val all = (texts + descs).filter { it.length <= 20 }.map { it.lowercase() }
+        return listOf(MIC, SPEAKER, END).count { g -> all.any { t -> g.any { it in t } } } >= 2
+    }
+
+    /** 通話紀錄的一筆 */
+    data class LogEntry(val who: String, val dateMs: Long, val durMs: Long, val outgoing: Boolean)
+
+    /**
+     * 從通話紀錄找出跟這段錄音對得上的那一筆。新的紀錄常常晚幾秒才寫入，
+     * 直接拿最新一筆會拿到上一通的名字。撥出：紀錄時間＝開始撥號；來電：紀錄時間＝開始響鈴，通話長度跟錄音差不多。
+     */
+    fun match(list: List<LogEntry>, startMs: Long, recMs: Long): LogEntry? = list.filter {
+        if (it.outgoing) kotlin.math.abs(it.dateMs - startMs) < 15_000 && it.durMs <= recMs + 8000
+        else it.dateMs in startMs - 120_000..startMs + 8000 && kotlin.math.abs(it.durMs - recMs) < 12_000 && it.dateMs + it.durMs > startMs
+    }.maxByOrNull { it.dateMs }
 
     /** 畫面上的一段文字：高度、上緣位置（都是佔螢幕高度的比例）、是不是在按鈕裡 */
     data class Seen(val text: String, val height: Float, val top: Float, val inButton: Boolean)

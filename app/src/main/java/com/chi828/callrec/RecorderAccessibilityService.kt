@@ -165,7 +165,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         if (pkg in CallState.PHONE_PKGS) {
             if (e.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
                 val n = e.parcelableData as? Notification
-                if (n != null && CallState.isCallNotification(n)) CallState.titleOf(n)?.let { CallState.phoneCaller = it }
+                if (n != null && CallState.isCallNotification(n)) CallState.titleOf(n)?.takeIf { CallState.isPhoneName(it) }?.let { CallState.phoneCaller = it }
             }
             return
         }
@@ -222,6 +222,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return
         if (root.packageName?.toString() != pkg) return
         val seen = ArrayList<CallNames.Seen>()
+        val descs = ArrayList<String>()
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Boolean>>()
         queue.add(root to false)
         val screen = android.graphics.Rect().also { root.getBoundsInScreen(it) }
@@ -236,11 +237,13 @@ class RecorderAccessibilityService : AccessibilityService() {
             // 按鈕的字常常包在可以點的小區塊裡；整個畫面都能點的不算按鈕
             val small = box.width().toLong() * box.height() < sw.toLong() * sh * 12 / 100
             val button = parentButton || node.className?.contains("Button") == true || (node.isClickable && small)
+            node.contentDescription?.toString()?.let { if (it.length <= 20) descs += it }
             val t = node.text?.toString()?.trim()
             if (!t.isNullOrEmpty() && node.isVisibleToUser && seen.none { it.text == t && it.inButton == button })
                 seen += CallNames.Seen(t, box.height().toFloat() / sh, (box.top - screen.top).toFloat() / sh, button)
             for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it to button) }
         }
+        if (!CallNames.isCallScreen(seen.map { it.text }, descs)) return      // 不是通話畫面（例如還在聊天室）
         lastScreenDebug = seen.take(12).joinToString("／") { it.text.take(20) + if (it.inButton) "[鈕]" else "" }
         val name = CallNames.pick(seen, CallState.APPS.values) ?: return
         CallState.screenCaller = name
@@ -300,7 +303,11 @@ class RecorderAccessibilityService : AccessibilityService() {
         // 偵測失效提醒：網路通話結束時，看這通有沒有認出是哪個 App
         val commNow = isComm()
         if (commNow) {
-            if (!wasComm) { commStartAt = now; callAppSeen = false }
+            if (!wasComm) {
+                commStartAt = now
+                callAppSeen = false
+                if (session == null) CallState.newCall()
+            }
             if (CallState.detectApp() != null) callAppSeen = true
         } else if (wasComm) {
             onVoipCallEnded(now - commStartAt)
@@ -746,9 +753,9 @@ class RecorderAccessibilityService : AccessibilityService() {
                 }
                 if (heard) RecLog.i(ctx, "✅ 錄音完成$reasonText：$whoText · ${fmtDur(ms)} · $detail")
                 else RecLog.i(ctx, "⚠ 錄音完成但全程沒有聲音$reasonText：$whoText · ${fmtDur(ms)} · $detail")
-                if (app == CallState.PHONE && caller == null && !manual) {
-                    // 普通電話抓不到名字：等通話紀錄寫好後，用聯絡人名稱或號碼改檔名
-                    fixPhoneName(ctx, uri, ses.stamp, ses.startMs, ms)
+                if (app == CallState.PHONE && !manual) {
+                    // 普通電話一律以通話紀錄為準：等紀錄寫好後，用聯絡人名稱或號碼改檔名
+                    fixPhoneName(ctx, uri, ses.stamp, ses.startMs, ms, caller)
                 } else if (Prefs.doneNotify(ctx)) {
                     Notifier.showDone(ctx, "$whoText · ${fmtDur(ms)}", uri)
                 }
@@ -768,23 +775,25 @@ class RecorderAccessibilityService : AccessibilityService() {
         WidgetProvider.refresh(this)
     }
 
-    private fun fixPhoneName(ctx: android.content.Context, uri: Uri, stamp: String, start: Long, dur: Long) {
+    private fun fixPhoneName(ctx: android.content.Context, uri: Uri, stamp: String, start: Long, dur: Long, known: String?) {
         Thread {
             var who: String? = null
             for (i in 0 until 5) {               // 通話紀錄有時會晚幾秒才寫入
                 Thread.sleep(2000)
-                who = PhoneInfo.lookup(ctx, start)
+                who = PhoneInfo.lookup(ctx, start, dur)
                 if (who != null) break
             }
             h.post {
-                if (who == null) {
+                if (who == null && known != null) {
+                    RecLog.d(ctx, "通話紀錄沒有對得上的，沿用通知裡的名字")
+                } else if (who == null) {
                     RecLog.i(ctx, if (PhoneInfo.canRead(ctx)) "⚠ 通話紀錄裡找不到這通電話，檔名沒有對方名字"
                     else "⚠ 沒有「通話紀錄」權限，電話錄音的檔名不會有對方名字或號碼")
                 } else if (Prefs.shouldRecord(ctx, who) == false) {
                     Storage.delete(ctx, uri)
                     RecLog.i(ctx, "依名單設定刪除：電話 · $who")
                     return@post
-                } else {
+                } else if (who != known) {
                     try {
                         Storage.rename(ctx, uri, Storage.safe("${CallState.labelOf(CallState.PHONE)}_${who}_$stamp") + ".m4a")
                         RecLog.i(ctx, "電話錄音已改名：電話 · $who")
@@ -792,7 +801,7 @@ class RecorderAccessibilityService : AccessibilityService() {
                         RecLog.i(ctx, "⚠ 電話錄音改名失敗：${e.message}")
                     }
                 }
-                if (Prefs.doneNotify(ctx)) Notifier.showDone(ctx, "${appWho(CallState.PHONE, who)} · ${fmtDur(dur)}", uri)
+                if (Prefs.doneNotify(ctx)) Notifier.showDone(ctx, "${appWho(CallState.PHONE, who ?: known)} · ${fmtDur(dur)}", uri)
             }
         }.start()
     }

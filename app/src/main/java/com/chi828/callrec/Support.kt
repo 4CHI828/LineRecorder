@@ -177,28 +177,36 @@ object PhoneInfo {
     fun canRead(c: Context) =
         c.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
 
-    /** 回傳聯絡人名稱（存在通訊錄裡的話），不然回傳號碼；找不到回傳 null。要在背景執行緒呼叫 */
-    fun lookup(c: Context, callStartMs: Long): String? {
+    /** 找出跟這段錄音對得上的通話：聯絡人名稱，沒有就回傳號碼；找不到回傳 null。要在背景執行緒呼叫 */
+    fun lookup(c: Context, callStartMs: Long, recMs: Long): String? {
         if (!canRead(c)) return null
         try {
             val proj = arrayOf(
                 android.provider.CallLog.Calls.NUMBER,
                 android.provider.CallLog.Calls.CACHED_NAME,
                 android.provider.CallLog.Calls.DATE,
+                android.provider.CallLog.Calls.DURATION,
+                android.provider.CallLog.Calls.TYPE,
             )
+            val list = ArrayList<CallNames.LogEntry>()
             c.contentResolver.query(
                 android.provider.CallLog.Calls.CONTENT_URI, proj,
-                "${android.provider.CallLog.Calls.DATE} >= ?", arrayOf((callStartMs - 10 * 60_000L).toString()),
+                "${android.provider.CallLog.Calls.DATE} >= ?", arrayOf((callStartMs - 5 * 60_000L).toString()),
                 "${android.provider.CallLog.Calls.DATE} DESC"
             )?.use { cur ->
-                if (cur.moveToFirst()) {
+                while (cur.moveToNext() && list.size < 10) {
                     val number = cur.getString(0)?.trim().orEmpty()
                     val cached = cur.getString(1)?.trim().orEmpty()
-                    if (cached.isNotEmpty()) return cached
-                    if (number.isEmpty()) return null
-                    return contactName(c, number) ?: number
+                    list += CallNames.LogEntry(
+                        "$cached\n$number", cur.getLong(2), cur.getLong(3) * 1000, cur.getInt(4) == android.provider.CallLog.Calls.OUTGOING_TYPE
+                    )
                 }
             }
+            val hit = CallNames.match(list, callStartMs, recMs) ?: return null
+            val (cached, number) = hit.who.split('\n', limit = 2)
+            // 通訊錄現在的名字優先（紀錄裡的可能是舊的）
+            val name = if (number.isNotEmpty()) contactName(c, number) else null
+            return name ?: cached.ifEmpty { number.ifEmpty { null } }
         } catch (e: Exception) {
             RecLog.d(c, "讀取通話紀錄失敗：${e.message}")
         }
@@ -429,6 +437,7 @@ object CallState {
     @Volatile var fgApp: String? = null              // 最近在前景的通話軟體
     @Volatile var fgAppTime = 0L
     @Volatile var callerName: String? = null
+    @Volatile var callerNameAt = 0L
     @Volatile var phoneCaller: String? = null           // 普通電話的對方名字／號碼
     @Volatile var screenCaller: String? = null          // 從通話畫面讀到的對方名字
     @Volatile var screenCallerPkg: String? = null
@@ -444,6 +453,13 @@ object CallState {
         else -> callerName ?: screenCaller?.takeIf { screenCallerPkg == app }
     }
 
+    /** 新的一通網路通話開始：丟掉上一通（或聽語音訊息時）留下的名字，這一通的通知剛給的才留著 */
+    fun newCall() {
+        screenCaller = null
+        screenCallerPkg = null
+        if (callNotifPkg == null && System.currentTimeMillis() - callerNameAt > 90_000) callerName = null
+    }
+
     fun clearCaller() {
         callerName = null
         screenCaller = null
@@ -453,6 +469,9 @@ object CallState {
 
     /** 看起來像對方名字嗎 */
     fun isNameLike(s: String?): Boolean = CallNames.isNameLike(s, APPS.values)
+
+    /** 電話通知的標題能不能當名字（「來電」「通話中」這種不行） */
+    fun isPhoneName(s: String?): Boolean = CallNames.isPhoneName(s, APPS.values)
 
     /** 從通話通知找對方名字：通話人資料 → 標題 → 內文（都要像人名才用） */
     fun callerFromNotification(n: Notification): String? {
@@ -476,7 +495,7 @@ object CallState {
         callNotifTime = System.currentTimeMillis()
         val text = n.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         lastNotifDebug = "${labelOf(pkg)}「${titleOf(n) ?: ""}｜${text.take(40)}」"
-        callerFromNotification(n)?.let { callerName = it }
+        callerFromNotification(n)?.let { callerName = it; callerNameAt = callNotifTime }
     }
 
     /** 判斷目前這通是哪個軟體打的；看不出來回傳 null */
@@ -492,6 +511,10 @@ object CallState {
         n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
 
     fun isCallNotification(n: Notification): Boolean {
+        if (n.category == Notification.CATEGORY_MISSED_CALL) return false
+        // 標題可能就是對方名字，只看內文；標題本身寫「未接來電」時也算
+        val body = n.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        if (CallNames.isOverText(body) || CallNames.isOverText(titleOf(n).orEmpty())) return false
         if (n.category == Notification.CATEGORY_CALL) return true
         val tpl = n.extras?.getString(Notification.EXTRA_TEMPLATE) ?: ""
         if (tpl.contains("CallStyle")) return true

@@ -23,6 +23,13 @@ class LineNotificationListener : NotificationListenerService() {
         }
     }
 
+    // 普通電話的通知消失 3 秒、又沒在錄（未接、拒接）：清掉名字，不然會被套到下一通
+    private val phoneGone = Runnable {
+        val all = try { activeNotifications } catch (_: Exception) { null } ?: return@Runnable
+        val still = all.any { it.packageName in CallState.PHONE_PKGS && it.isOngoing && CallState.isCallNotification(it.notification) }
+        if (!still && !RecorderAccessibilityService.isRecording) CallState.phoneCaller = null
+    }
+
     override fun onListenerConnected() {
         RecLog.d(this, "通知監聽已連線")
         scan()
@@ -30,6 +37,7 @@ class LineNotificationListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         h.removeCallbacks(goneCheck)
+        h.removeCallbacks(phoneGone)
         RecLog.i(this, "⚠ 通知監聽中斷，要求系統重新連線")
         try {
             requestRebind(ComponentName(this, LineNotificationListener::class.java))
@@ -46,6 +54,10 @@ class LineNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         if (CallState.APPS.containsKey(pkg)) scan()
+        else if (pkg in CallState.PHONE_PKGS) {
+            h.removeCallbacks(phoneGone)
+            h.postDelayed(phoneGone, 3000)
+        }
     }
 
     /** 普通電話的通話通知：記下對方名字或號碼 */
@@ -53,6 +65,7 @@ class LineNotificationListener : NotificationListenerService() {
         val n = sbn.notification ?: return
         if (!CallState.isCallNotification(n)) return
         val title = CallState.titleOf(n) ?: return
+        if (!CallState.isPhoneName(title)) return          // 「來電」「通話中」不是名字
         if (title != CallState.phoneCaller) {
             CallState.phoneCaller = title
             RecLog.d(this, "偵測到電話通話通知（$title）")
@@ -62,9 +75,10 @@ class LineNotificationListener : NotificationListenerService() {
 
     private fun findCall(): StatusBarNotification? {
         val all = try { activeNotifications } catch (_: Exception) { null } ?: return null
-        return all.firstOrNull {
+        // 同時有好幾個時，選正在進行的、最新的那個
+        return all.filter {
             CallState.APPS.containsKey(it.packageName) && CallState.isCallNotification(it.notification)
-        }
+        }.maxWithOrNull(compareBy<StatusBarNotification> { it.isOngoing }.thenBy { it.postTime })
     }
 
     private fun scan() {
