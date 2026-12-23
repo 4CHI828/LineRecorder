@@ -143,10 +143,17 @@ class StatsActivity : BaseActivity() {
         if (who.isNotEmpty()) {
             val whoCard = Ui.card(this)
             whoCard.addView(Ui.title(this, "最常通話（依時長）"))
+            whoCard.addView(Ui.note(this, "點名字可以看跟這個人的所有通話"))
             val maxWho = who.maxOf { it.value.second }.coerceAtLeast(1)
             who.forEachIndexed { i, e ->
                 whoCard.addView(bar("${i + 1}. ${e.key}", e.value.second.toFloat() / maxWho,
-                    "${e.value.first} 通 · ${fmtDur(e.value.second)}", Ui.ORANGE))
+                    "${e.value.first} 通 · ${fmtDur(e.value.second)}", Ui.ORANGE).apply {
+                    isClickable = true
+                    setOnClickListener {
+                        startActivity(android.content.Intent(this@StatsActivity, ContactActivity::class.java)
+                            .putExtra(ContactActivity.EXTRA_NAME, e.key))
+                    }
+                })
             }
             body.addView(whoCard)
         }

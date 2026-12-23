@@ -29,6 +29,9 @@ object PlayerHub {
     var wave: FloatArray? = null
         private set
     private var silent: List<Pair<Long, Long>> = emptyList()
+    var marks: List<Long> = emptyList()
+        private set
+    private var enhancer: android.media.audiofx.LoudnessEnhancer? = null
     var skippedMs = 0L
         private set
 
@@ -68,7 +71,9 @@ object PlayerHub {
             skippedMs = 0L
             wave = null
             silent = emptyList()
+            marks = Meta.marks(app, r.id)
             applySpeed()
+            applyBoost(app)
         } catch (e: Exception) {
             Toast.makeText(c, "無法播放：${e.message}", Toast.LENGTH_SHORT).show()
             stop()
@@ -98,6 +103,9 @@ object PlayerHub {
 
     fun stop() {
         h.removeCallbacks(tick)
+        try { enhancer?.release() } catch (_: Exception) {}
+        enhancer = null
+        marks = emptyList()
         try { player?.stop() } catch (_: Exception) {}
         try { player?.release() } catch (_: Exception) {}
         player = null
@@ -113,6 +121,40 @@ object PlayerHub {
     }
 
     fun jump(deltaMs: Int) = seekTo(position + deltaMs)
+
+    /** 在目前播放位置加書籤，回傳位置（毫秒） */
+    fun addMarkHere(c: Context): Long {
+        val r = rec ?: return -1
+        val at = position.toLong()
+        Meta.addMark(c, r.id, at)
+        marks = Meta.marks(c, r.id)
+        changed()
+        return at
+    }
+
+    fun removeMark(c: Context, ms: Long) {
+        val r = rec ?: return
+        Meta.removeMark(c, r.id, ms)
+        marks = Meta.marks(c, r.id)
+        changed()
+    }
+
+    /** 小聲放大：用系統的 LoudnessEnhancer 提高音量（不改原始檔） */
+    fun applyBoost(c: Context) {
+        val p = player ?: return
+        val on = Prefs.boost(c)
+        try {
+            if (on) {
+                val e = enhancer ?: android.media.audiofx.LoudnessEnhancer(p.audioSessionId).also { enhancer = it }
+                e.setTargetGain(1200)
+                e.enabled = true
+            } else {
+                enhancer?.enabled = false
+            }
+        } catch (_: Exception) {
+        }
+        changed()
+    }
 
     fun cycleSpeed() {
         speedIdx = (speedIdx + 1) % speeds.size
@@ -167,6 +209,10 @@ class WaveView(c: Context) : View(c) {
     var progress = 0f
         set(v) { field = v.coerceIn(0f, 1f); invalidate() }
     var onSeek: ((Float) -> Unit)? = null
+    /** 書籤位置（0～1） */
+    var marks: FloatArray = FloatArray(0)
+        set(v) { field = v; invalidate() }
+    private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ORANGE }
 
     private val played = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rest = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -184,8 +230,23 @@ class WaveView(c: Context) : View(c) {
             val y = hgt / 2
             rect.set(0f, y - 2, w, y + 2); canvas.drawRoundRect(rect, 2f, 2f, rest)
             rect.set(0f, y - 2, w * progress, y + 2); canvas.drawRoundRect(rect, 2f, 2f, played)
+            drawMarks(canvas, w, hgt)
             return
         }
+        drawBars(canvas, b, w, hgt)
+        drawMarks(canvas, w, hgt)
+    }
+
+    private fun drawMarks(canvas: Canvas, w: Float, hgt: Float) {
+        val r = hgt / 9
+        for (m in marks) {
+            val x = (w * m).coerceIn(r, w - r)
+            canvas.drawRect(x - 1.5f, r, x + 1.5f, hgt, markPaint)
+            canvas.drawCircle(x, r, r, markPaint)
+        }
+    }
+
+    private fun drawBars(canvas: Canvas, b: FloatArray, w: Float, hgt: Float) {
         val n = b.size
         val step = w / n
         val bw = (step * 0.6f).coerceAtLeast(1.5f)
@@ -231,6 +292,10 @@ class PlayerBar(
     private val playBtn = ImageButton(act)
     private val speedView = TextView(act)
     private var skipBtn: TextView? = null
+    private var boostBtn: TextView? = null
+    private var marksRow: LinearLayout? = null
+    private var marksScroll: android.widget.HorizontalScrollView? = null
+    private var shownMarks: List<Long> = listOf(-1L)
     private val listener: () -> Unit = { refresh() }
 
     init {
@@ -286,10 +351,33 @@ class PlayerBar(
                 setOnClickListener { toggleSkip() }
             }
             skipBtn = sk
-            ctl.addView(sk, weighted(1.6f))
+            ctl.addView(sk, weighted(1.5f))
+            val bo = TextView(act).apply {
+                gravity = Gravity.CENTER
+                textSize = 12.5f
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                setOnClickListener { toggleBoost() }
+            }
+            boostBtn = bo
+            ctl.addView(bo, weighted(1.1f))
+            ctl.addView(iconBtn(R.drawable.ic_bookmark_add) {
+                val at = PlayerHub.addMarkHere(act)
+                if (at >= 0) Toast.makeText(act, "已加書籤 ${fmtDur(at)}", Toast.LENGTH_SHORT).show()
+            }, weighted())
             if (onClip != null) ctl.addView(iconBtn(R.drawable.ic_cut) { PlayerHub.rec?.let { onClip?.invoke(it) } }, weighted())
             ctl.addView(iconBtn(R.drawable.ic_stop) { PlayerHub.stop() }, weighted())
             addView(ctl, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+
+            // 書籤：點一下跳過去，長按刪除
+            val mr = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
+            marksRow = mr
+            val sc = android.widget.HorizontalScrollView(act).apply {
+                isHorizontalScrollBarEnabled = false
+                visibility = View.GONE
+                addView(mr)
+            }
+            marksScroll = sc
+            addView(sc, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
         }
         PlayerHub.skipEnabled = Prefs.skipSilence(act)
     }
@@ -303,6 +391,40 @@ class PlayerBar(
         background = ta.getDrawable(0)
         ta.recycle()
         setOnClickListener { onClick() }
+    }
+
+    private fun toggleBoost() {
+        val on = !Prefs.boost(act)
+        Prefs.setBoost(act, on)
+        PlayerHub.applyBoost(act)
+        Toast.makeText(act, if (on) "小聲放大：開（不會改到原始檔）" else "小聲放大：關", Toast.LENGTH_SHORT).show()
+        refresh()
+    }
+
+    private fun renderMarks() {
+        val list = PlayerHub.marks
+        if (list == shownMarks) return
+        shownMarks = list
+        val row = marksRow ?: return
+        row.removeAllViews()
+        marksScroll?.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+        for (ms in list) {
+            row.addView(TextView(act).apply {
+                text = fmtDur(ms)
+                textSize = 12.5f
+                setTextColor(Ui.ORANGE)
+                background = Ui.rounded(act, Ui.tint(act, Ui.ORANGE, 40), 12)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setCompoundDrawablesRelative(Ui.drawable(act, R.drawable.ic_bookmark, Ui.ORANGE, 13), null, null, null)
+                compoundDrawablePadding = dp(3)
+                setOnClickListener { PlayerHub.seekTo(ms.toInt()) }
+                setOnLongClickListener {
+                    PlayerHub.removeMark(act, ms)
+                    Toast.makeText(act, "已刪除書籤 ${fmtDur(ms)}", Toast.LENGTH_SHORT).show()
+                    true
+                }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        }
     }
 
     private fun toggleSkip() {
@@ -345,9 +467,17 @@ class PlayerBar(
         speedView.text = PlayerHub.speedLabel()
         wave.bins = PlayerHub.wave
         wave.progress = if (dur > 0) pos.toFloat() / dur else 0f
+        val markFracs = if (dur > 0) PlayerHub.marks.map { (it.toFloat() / dur).coerceIn(0f, 1f) }.toFloatArray() else FloatArray(0)
+        if (!markFracs.contentEquals(wave.marks)) wave.marks = markFracs
+        boostBtn?.let {
+            val on = Prefs.boost(act)
+            it.text = if (on) "放大：開" else "放大：關"
+            it.setTextColor(if (on) Ui.GREEN else Ui.muted(act))
+        }
+        renderMarks()
         skipBtn?.let {
             val on = Prefs.skipSilence(act)
-            it.text = if (on) "跳過靜音：開" else "跳過靜音：關"
+            it.text = if (on) "跳靜音：開" else "跳靜音：關"
             it.setTextColor(if (on) Ui.GREEN else Ui.muted(act))
         }
     }

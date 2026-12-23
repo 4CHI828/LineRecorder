@@ -36,6 +36,9 @@
         <package android:name="com.mi.android.globalFileexplorer" />
         <package android:name="com.google.android.documentsui" />
         <package android:name="com.android.documentsui" />
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
 
     <application
@@ -59,7 +62,8 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
             </intent-filter>
         </activity>
-        <activity android:name=".RecordingsActivity" android:label="錄音" android:exported="false" />
+        <activity android:name=".RecordingsActivity" android:label="錄音" android:exported="false" android:launchMode="singleTop" />
+        <activity android:name=".ContactActivity" android:label="聯絡人" android:exported="false" />
         <activity android:name=".LogActivity" android:label="運作紀錄" android:exported="false" />
         <activity android:name=".StatsActivity" android:label="統計" android:exported="false" />
         <activity android:name=".SettingsActivity" android:label="設定" android:exported="false" />
@@ -87,7 +91,7 @@
             android:name=".RecTileService"
             android:exported="true"
             android:icon="@drawable/ic_stat"
-            android:label="LINE錄音"
+            android:label="通話錄音"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -103,5 +107,18 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <receiver android:name=".ActionReceiver" android:exported="false" />
+
+        <receiver
+            android:name=".WidgetProvider"
+            android:exported="false"
+            android:label="通話錄音">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
     </application>
 </manifest>

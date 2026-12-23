@@ -133,6 +133,18 @@ object Prefs {
     fun skipSilence(c: Context) = sp(c).getBoolean("skipSilence", false)
     fun setSkipSilence(c: Context, v: Boolean) = sp(c).edit().putBoolean("skipSilence", v).apply()
 
+    /** 標籤清單（可在設定裡編輯） */
+    fun tagList(c: Context): List<String> {
+        val raw = sp(c).getString("tagList", null) ?: return listOf("客戶", "家人", "朋友", "工作")
+        return raw.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+    fun setTagList(c: Context, list: List<String>) =
+        sp(c).edit().putString("tagList", list.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")).apply()
+
+    /** 播放時小聲放大 */
+    fun boost(c: Context) = sp(c).getBoolean("boost", false)
+    fun setBoost(c: Context, v: Boolean) = sp(c).edit().putBoolean("boost", v).apply()
+
     /** 字體大小（A- / A+） */
     val FONT_SCALES: List<Float> = listOf(0.85f, 1.0f, 1.15f, 1.3f, 1.5f)
     fun fontIndex(c: Context) = sp(c).getInt("fontIdx", 1).coerceIn(0, FONT_SCALES.size - 1)
@@ -207,6 +219,29 @@ object Meta {
     fun note(c: Context, id: Long): String? = sp(c).getString("n$id", null)?.takeIf { it.isNotBlank() }
     fun setNote(c: Context, id: Long, text: String) {
         if (text.isBlank()) sp(c).edit().remove("n$id").apply() else sp(c).edit().putString("n$id", text.trim()).apply()
+    }
+
+    /** 書籤：錄音中的時間點（毫秒），由小到大 */
+    fun marks(c: Context, id: Long): List<Long> =
+        (sp(c).getString("m$id", "") ?: "").split(',').mapNotNull { it.trim().toLongOrNull() }.sorted()
+    fun setMarks(c: Context, id: Long, list: List<Long>) {
+        val v = list.distinct().sorted().joinToString(",")
+        if (v.isEmpty()) sp(c).edit().remove("m$id").apply() else sp(c).edit().putString("m$id", v).apply()
+    }
+    fun addMark(c: Context, id: Long, ms: Long) = setMarks(c, id, marks(c, id) + ms)
+    fun removeMark(c: Context, id: Long, ms: Long) = setMarks(c, id, marks(c, id).filter { it != ms })
+
+    /** 標籤（一通可以有多個） */
+    fun tags(c: Context, id: Long): List<String> =
+        (sp(c).getString("t$id", "") ?: "").split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+    fun setTags(c: Context, id: Long, list: List<String>) {
+        val v = list.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
+        if (v.isEmpty()) sp(c).edit().remove("t$id").apply() else sp(c).edit().putString("t$id", v).apply()
+    }
+
+    /** 刪錄音時一起清掉它的資料 */
+    fun clear(c: Context, id: Long) {
+        sp(c).edit().remove("s$id").remove("n$id").remove("m$id").remove("t$id").apply()
     }
 }
 
@@ -476,9 +511,10 @@ object CallState {
     }
 }
 
-/** 錄音檔存放：內部儲存空間/Recordings/LINE錄音/ */
+/** 錄音檔存放：內部儲存空間/Recordings/通話錄音/（舊版錄在 Recordings/LINE錄音/，清單會一起顯示） */
 object Storage {
-    const val REL = "Recordings/LINE錄音/"
+    const val REL = "Recordings/通話錄音/"
+    private const val OLD_REL = "Recordings/LINE錄音/"
 
     data class Rec(val id: Long, val uri: Uri, val name: String, val dateSec: Long, val durationMs: Long, val size: Long)
 
@@ -532,7 +568,7 @@ object Storage {
         for (r in list(c)) {
             if (r.dateSec >= cutoff || Meta.starred(c, r.id)) continue
             try {
-                if (c.contentResolver.delete(r.uri, null, null) > 0) { n++; Meta.setNote(c, r.id, "") }
+                if (c.contentResolver.delete(r.uri, null, null) > 0) { n++; Meta.clear(c, r.id) }
             } catch (_: Exception) {
             }
         }
@@ -568,7 +604,8 @@ object Storage {
         try {
             c.contentResolver.query(
                 collection(), proj,
-                "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?", arrayOf("Recordings/LINE錄音%"),
+                "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?",
+                arrayOf(REL.trimEnd('/') + "%", OLD_REL.trimEnd('/') + "%"),
                 "${MediaStore.Audio.Media.DATE_ADDED} DESC"
             )?.use { cur ->
                 while (cur.moveToNext()) {
@@ -595,7 +632,7 @@ object Notifier {
     private const val CH = "rec"
     private const val ID = 1
 
-    fun show(c: Context, who: String) {
+    fun show(c: Context, who: String, startMs: Long = System.currentTimeMillis(), marks: Int = 0) {
         if (c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         try {
             val nm = c.getSystemService(NotificationManager::class.java)
@@ -604,12 +641,25 @@ object Notifier {
             val n = Notification.Builder(c, CH)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("正在錄音")
-                .setContentText(who)
+                .setContentText(if (marks > 0) "$who · 已標記 $marks 個重點" else who)
                 .setOngoing(true)
                 .setShowWhen(true)
-                .setWhen(System.currentTimeMillis())
+                .setWhen(startMs)
                 .setUsesChronometer(true)
+                .setOnlyAlertOnce(true)
                 .setContentIntent(pi)
+                .addAction(
+                    Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(c, R.drawable.ic_star_outline), "標記重點",
+                        ActionReceiver.pi(c, ActionReceiver.MARK)
+                    ).build()
+                )
+                .addAction(
+                    Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(c, R.drawable.ic_close), "這通不要錄",
+                        ActionReceiver.pi(c, ActionReceiver.CANCEL)
+                    ).build()
+                )
                 .build()
             nm.notify(ID, n)
         } catch (_: Exception) {
@@ -633,20 +683,33 @@ object Notifier {
                 .putExtra(RecordingsActivity.EXTRA_PLAY, uri.toString())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             val pi = PendingIntent.getActivity(c, uri.hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val nid = 2000 + (System.currentTimeMillis() % 100000).toInt()
             val n = Notification.Builder(c, "done")
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("✅ 已錄好")
+                .setContentTitle("已錄好")
                 .setContentText(text)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
+                .addAction(
+                    Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(c, R.drawable.ic_star), "加星號",
+                        ActionReceiver.pi(c, ActionReceiver.STAR, uri, nid)
+                    ).build()
+                )
+                .addAction(
+                    Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(c, R.drawable.ic_delete), "刪除",
+                        ActionReceiver.pi(c, ActionReceiver.DELETE, uri, nid)
+                    ).build()
+                )
                 .build()
-            nm.notify(2000 + (System.currentTimeMillis() % 100000).toInt(), n)
+            nm.notify(nid, n)
         } catch (_: Exception) {
         }
     }
 
     /** 錄音服務沒在執行的提醒 */
-    fun showAlert(c: Context, text: String, title: String = "⚠️ LINE錄音沒有在待命") {
+    fun showAlert(c: Context, text: String, title: String = "⚠️ 通話錄音沒有在待命") {
         if (!canPost(c)) return
         try {
             val nm = c.getSystemService(NotificationManager::class.java)

@@ -122,7 +122,7 @@ class SetupActivity : BaseActivity() {
     }
 
     private fun buildSteps(): List<Step> = listOf(
-        Step(R.drawable.ic_mic, "歡迎使用 LINE錄音",
+        Step(R.drawable.ic_mic, "歡迎使用通話錄音",
             "接下來會帶你完成幾個設定，大約 2 分鐘。\n\n全部完成後，LINE 通話時就會自動錄音，不用每次手動按。",
             null, null) {},
         Step(R.drawable.ic_shield, "允許權限",
@@ -159,7 +159,7 @@ class SetupActivity : BaseActivity() {
             )
         },
         Step(R.drawable.ic_tile, "加入快速設定按鈕（選擇性）",
-            "下拉選單會多一顆「LINE錄音」，一眼看出是否待命，也能手動開始／停止錄音。",
+            "下拉選單會多一顆「通話錄音」，一眼看出是否待命，也能手動開始／停止錄音。",
             "加入快速設定", null) { addTile() },
         Step(R.drawable.ic_check, "設定完成",
             "之後 LINE 通話時會自動錄音。\n\n如果有一通沒錄到，到「設定 → 運作紀錄」看原因，或把紀錄分享給開發者。",
@@ -243,7 +243,7 @@ class SetupActivity : BaseActivity() {
             try {
                 getSystemService(StatusBarManager::class.java).requestAddTileService(
                     ComponentName(this, RecTileService::class.java),
-                    "LINE錄音",
+                    "通話錄音",
                     Icon.createWithResource(this, R.drawable.ic_stat),
                     mainExecutor
                 ) { result ->
@@ -258,7 +258,7 @@ class SetupActivity : BaseActivity() {
             } catch (_: Exception) {
             }
         }
-        Toast.makeText(this, "請下拉快速設定 → 編輯，把「LINE錄音」拖進去", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "請下拉快速設定 → 編輯，把「通話錄音」拖進去", Toast.LENGTH_LONG).show()
     }
 
     private fun open(vararg intents: Intent) {

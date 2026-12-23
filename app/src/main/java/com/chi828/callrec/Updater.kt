@@ -57,7 +57,7 @@ object Updater {
 
     fun download(c: Context, rel: Release): Long {
         val req = DownloadManager.Request(Uri.parse(rel.apkUrl))
-            .setTitle("LINE錄音-奇奇828 v${rel.version}")
+            .setTitle("通話錄音-奇奇828 v${rel.version}")
             .setMimeType(APK_MIME)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalFilesDir(c, Environment.DIRECTORY_DOWNLOADS, "LineRecorder-v${rel.version}.apk")

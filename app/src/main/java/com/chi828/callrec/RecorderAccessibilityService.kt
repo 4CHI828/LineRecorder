@@ -58,6 +58,25 @@ class RecorderAccessibilityService : AccessibilityService() {
             return if (who != null) "$label · $who" else if (app == null) label else "$label 通話"
         }
 
+        /** 通知「標記重點」：回傳標在第幾毫秒，沒在錄回傳 -1 */
+        fun addMark(): Long {
+            val s = instance ?: return -1
+            if (s.recorder == null) return -1
+            val at = System.currentTimeMillis() - s.recStart
+            s.marks += at
+            RecLog.i(s, "標記重點：${fmtDur(at)}")
+            if (Prefs.notify(s)) Notifier.show(s, currentWho ?: "", s.recStart, s.marks.size)
+            return at
+        }
+
+        /** 通知「這通不要錄」：停止並刪掉，這通電話結束前不會再自動錄 */
+        fun cancelCurrent(): Boolean {
+            val s = instance ?: return false
+            if (s.recorder == null) return false
+            s.h.post { s.cancelInternal() }
+            return true
+        }
+
         /** 快速設定磚用：沒在錄就手動開始，正在錄就停止。服務沒執行回傳 false */
         fun toggleManual(): Boolean {
             val s = instance ?: return false
@@ -90,6 +109,8 @@ class RecorderAccessibilityService : AccessibilityService() {
     private var notCommSince = 0L
     private var lastSkipLog = 0L
     private var contactSkipLogged = false
+    internal val marks = mutableListOf<Long>()
+    private var cancelledThisCall = false
     private var wasComm = false
     private var commStartAt = 0L
     private var callAppSeen = false
@@ -126,6 +147,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         Notifier.hideAlert(this)
         WatchdogJob.schedule(this)
         RecTileService.refresh(this)
+        WidgetProvider.refresh(this)
         RecLog.i(this, "無障礙服務已啟動（v${BuildConfig.VERSION_NAME}）")
     }
 
@@ -286,8 +308,10 @@ class RecorderAccessibilityService : AccessibilityService() {
         val voip = !cell && isComm()
         if (!cell && !voip) {
             contactSkipLogged = false
+            cancelledThisCall = false
             return
         }
+        if (cancelledThisCall) return
         notCommSince = 0L
         val app: String? = if (cell) CallState.PHONE else CallState.detectApp()
         if (!cell && app != CallState.LINE_PKG && !Prefs.allVoip(this)) {
@@ -330,9 +354,16 @@ class RecorderAccessibilityService : AccessibilityService() {
             Notifier.showAlert(
                 this,
                 "連續 $n 通網路通話都認不出是哪個 App，LINE 可能改版了。請到「運作紀錄」分享給開發者。",
-                "⚠️ LINE錄音可能偵測不到通話"
+                "⚠️ 通話錄音可能偵測不到通話"
             )
         }
+    }
+
+    private fun cancelInternal() {
+        if (recorder == null) return
+        cancelledThisCall = !isManual
+        RecLog.i(this, "這通不要錄：已停止並刪除（${currentWho ?: ""}）")
+        stopRecording("這通不要錄", discard = true)
     }
 
     private fun toggleManualInternal() {
@@ -428,12 +459,14 @@ class RecorderAccessibilityService : AccessibilityService() {
         recStart = System.currentTimeMillis()
         heardSound = false
         maxAmp = 0
+        marks.clear()
         val whoText = if (manual && app == null) MANUAL_LABEL else appWho(app, who)
         val route = if (::am.isInitialized) routeName() else "未知"
         currentRoute = route
+        WidgetProvider.refresh(this)
         RecLog.i(this, "🔴 開始錄音：$whoText · ${Prefs.sourceName(src)} · $route")
         showOverlay()
-        if (Prefs.notify(this)) Notifier.show(this, whoText)
+        if (Prefs.notify(this)) Notifier.show(this, whoText, recStart)
         RecTileService.refresh(this)
         h.removeCallbacks(levelCheck)
         h.postDelayed(levelCheck, 500)
@@ -501,6 +534,9 @@ class RecorderAccessibilityService : AccessibilityService() {
                     Storage.safe("${prefixOf(currentApp, isManual)}_${caller}_$currentStamp") + ".m4a" else null
                 Storage.finish(this, uri, newName)
                 if (newName != null) currentName = newName
+                if (marks.isNotEmpty()) {
+                    try { Meta.setMarks(this, android.content.ContentUris.parseId(uri), marks.toList()) } catch (_: Exception) {}
+                }
                 val whoText = if (isManual && currentApp == null) MANUAL_LABEL else appWho(currentApp, caller)
                 val reasonText = if (reason == "通話結束") "" else "（$reason）"
                 if (heardSound) {
@@ -523,7 +559,7 @@ class RecorderAccessibilityService : AccessibilityService() {
                 } else if (Prefs.doneNotify(this) && !discard) {
                     Notifier.showDone(this, "$whoText · ${fmtDur(dur)}", uri)
                 }
-                Thread { Storage.cleanup(ctx) }.start()
+                Thread { Storage.cleanup(ctx); WidgetProvider.refresh(ctx) }.start()
             }
         }
         notCommSince = 0L
@@ -534,6 +570,7 @@ class RecorderAccessibilityService : AccessibilityService() {
             hideOverlay()
             Notifier.hide(this)
             RecTileService.refresh(this)
+            WidgetProvider.refresh(this)
         }
     }
 

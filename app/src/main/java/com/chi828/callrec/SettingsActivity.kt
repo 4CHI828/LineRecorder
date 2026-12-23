@@ -114,9 +114,16 @@ class SettingsActivity : BaseActivity() {
         val listRow = actionRow(who, R.drawable.ic_block, "編輯名單", "名字跟通話通知上顯示的一樣，一行一個",
             { "${Prefs.contactList(this).size} 人" }) { editContacts() }
         refreshers += { listRow.visibility = if (Prefs.contactMode(this) == 0) View.GONE else View.VISIBLE }
+        actionRow(who, R.drawable.ic_tag, "管理標籤", "錄音清單可以依標籤篩選", { "${Prefs.tagList(this).size} 個" }) { editTags() }
         choiceRow(who, R.drawable.ic_clean, "自動清理", Prefs.KEEP_DAYS.map { if (it == 0) "永久保留" else "保留最近 $it 天" },
             { Prefs.KEEP_DAYS.indexOf(Prefs.keepDays(this)).coerceAtLeast(0) }) {
             Prefs.setKeepDays(this, Prefs.KEEP_DAYS[it])
+        }
+
+        val play = group("播放")
+        switchRow(play, R.drawable.ic_boost, "小聲放大", "播放時把聲音放大，不會改到原始檔", { Prefs.boost(this) }) {
+            Prefs.setBoost(this, it)
+            PlayerHub.applyBoost(this)
         }
 
         val look = group("外觀")
@@ -138,12 +145,13 @@ class SettingsActivity : BaseActivity() {
             startActivity(Intent(this, SetupActivity::class.java))
         }
         actionRow(tools, R.drawable.ic_tile, "加到下拉快速設定", "顯示待命狀態，點一下手動開始／停止錄音", { "" }) { addTile() }
+        actionRow(tools, R.drawable.ic_widget, "加到桌面小工具", "顯示狀態、今天幾通、最近一通", { "" }) { addWidget() }
         actionRow(tools, R.drawable.ic_test, "麥克風測試", "用目前的音源試錄 5 秒", { "" }) { micTest() }
         actionRow(tools, R.drawable.ic_list, "運作紀錄", "查為什麼某通沒錄到",
             { val n = RecLog.todayProblems(this); if (n > 0) "今天 $n 個問題" else "" }) {
             startActivity(Intent(this, LogActivity::class.java))
         }
-        actionRow(tools, R.drawable.ic_backup, "匯出設定", "設定、名單、星號、備註存成一個檔案", { "" }) { exportSettings() }
+        actionRow(tools, R.drawable.ic_backup, "匯出設定", "設定、名單、星號、備註、標籤、書籤存成一個檔案", { "" }) { exportSettings() }
         actionRow(tools, R.drawable.ic_restore, "匯入設定", "換機時用", { "" }) { importSettings() }
 
         val about = group("關於")
@@ -324,19 +332,53 @@ class SettingsActivity : BaseActivity() {
             .show()
     }
 
+    private fun editTags() {
+        val et = EditText(this).apply {
+            setText(Prefs.tagList(this@SettingsActivity).joinToString("\n"))
+            hint = "一行一個標籤，例如：客戶"
+            minLines = 4
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(et, LinearLayout.LayoutParams(-1, -2))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("管理標籤")
+            .setMessage("一行一個。刪掉的標籤不會從已經加上的錄音移除。")
+            .setView(box)
+            .setPositiveButton("儲存") { _, _ ->
+                Prefs.setTagList(this, et.text.toString().lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+                refresh()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun addWidget() {
+        val mgr = android.appwidget.AppWidgetManager.getInstance(this)
+        if (mgr != null && mgr.isRequestPinAppWidgetSupported) {
+            mgr.requestPinAppWidget(ComponentName(this, WidgetProvider::class.java), null, null)
+        } else {
+            AlertDialog.Builder(this)
+                .setMessage("在桌面空白處長按 → 小工具 → 找「通話錄音-奇奇828」，拖到桌面就可以。")
+                .setPositiveButton("知道了", null)
+                .show()
+        }
+    }
+
     private fun addTile() {
         if (Build.VERSION.SDK_INT >= 33) {
             try {
                 getSystemService(StatusBarManager::class.java).requestAddTileService(
                     ComponentName(this, RecTileService::class.java),
-                    "LINE錄音",
+                    "通話錄音",
                     Icon.createWithResource(this, R.drawable.ic_stat),
                     mainExecutor
                 ) { result ->
                     val msg = when (result) {
                         StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "已加到快速設定"
                         StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "已經加過了"
-                        else -> "沒有加入。可以下拉快速設定 → 編輯，手動把「LINE錄音」拖進去"
+                        else -> "沒有加入。可以下拉快速設定 → 編輯，手動把「通話錄音」拖進去"
                     }
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
@@ -344,7 +386,7 @@ class SettingsActivity : BaseActivity() {
             } catch (_: Exception) {
             }
         }
-        Toast.makeText(this, "請下拉快速設定 → 編輯，把「LINE錄音」拖進去", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "請下拉快速設定 → 編輯，把「通話錄音」拖進去", Toast.LENGTH_LONG).show()
     }
 
     private fun micTest() {
@@ -394,7 +436,7 @@ class SettingsActivity : BaseActivity() {
     // ───────────── 備份與還原 ─────────────
 
     private fun exportSettings() {
-        val name = "LINE錄音設定_" + SimpleDateFormat("yyyy-MM-dd", Locale.TAIWAN).format(Date()) + ".json"
+        val name = "通話錄音設定_" + SimpleDateFormat("yyyy-MM-dd", Locale.TAIWAN).format(Date()) + ".json"
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("application/json")

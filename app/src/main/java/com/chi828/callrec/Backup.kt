@@ -13,7 +13,7 @@ object Backup {
     /** 要在背景執行緒呼叫 */
     fun export(c: Context): String {
         val root = JSONObject()
-        root.put("app", "LINE錄音-奇奇828")
+        root.put("app", "通話錄音-奇奇828")
         root.put("version", BuildConfig.VERSION_NAME)
         root.put("exportedAt", System.currentTimeMillis())
 
@@ -37,10 +37,14 @@ object Backup {
         for (r in Storage.list(c)) {
             val star = Meta.starred(c, r.id)
             val note = Meta.note(c, r.id)
-            if (!star && note == null) continue
+            val tags = Meta.tags(c, r.id)
+            val marks = Meta.marks(c, r.id)
+            if (!star && note == null && tags.isEmpty() && marks.isEmpty()) continue
             val o = JSONObject()
             o.put("star", star)
             if (note != null) o.put("note", note)
+            if (tags.isNotEmpty()) o.put("tags", tags.joinToString("\n"))
+            if (marks.isNotEmpty()) o.put("marks", marks.joinToString(","))
             meta.put(r.name, o)
         }
         root.put("recordings", meta)
@@ -50,7 +54,8 @@ object Backup {
     /** 回傳結果說明；格式不對會丟例外。要在背景執行緒呼叫 */
     fun restore(c: Context, text: String): String {
         val root = JSONObject(text)
-        if (root.optString("app") != "LINE錄音-奇奇828") throw IllegalArgumentException("這不是 LINE錄音 的設定檔")
+        // 舊版（LINE錄音-奇奇828）匯出的設定檔也能匯入
+        if (root.optString("app") !in setOf("通話錄音-奇奇828", "LINE錄音-奇奇828")) throw IllegalArgumentException("這不是通話錄音的設定檔")
 
         var nSettings = 0
         val st = root.optJSONObject("settings")
@@ -82,10 +87,12 @@ object Backup {
                 if (rec == null) { nMissing++; continue }
                 Meta.setStar(c, rec.id, o.optBoolean("star", false))
                 if (o.has("note")) Meta.setNote(c, rec.id, o.optString("note"))
+                if (o.has("tags")) Meta.setTags(c, rec.id, o.optString("tags").lines())
+                if (o.has("marks")) Meta.setMarks(c, rec.id, o.optString("marks").split(',').mapNotNull { it.trim().toLongOrNull() })
                 nMeta++
             }
         }
         val missing = if (nMissing > 0) "，另有 $nMissing 筆的錄音檔不在這支手機上" else ""
-        return "已還原 $nSettings 項設定、$nMeta 筆星號／備註$missing"
+        return "已還原 $nSettings 項設定、$nMeta 筆錄音的星號／備註／標籤／書籤$missing"
     }
 }

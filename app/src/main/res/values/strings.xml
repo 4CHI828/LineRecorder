@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LINE錄音-奇奇828</string>
+    <string name="app_name">通話錄音-奇奇828</string>
     <string name="acc_desc">偵測 LINE 等通話軟體的通話開始與結束，自動錄音。只在通話中讀取通話畫面上的對方名字當檔名，不會讀取聊天內容，也不會上傳任何資料。</string>
+    <string name="widget_desc">顯示錄音狀態、今天的通數和最近一通，點一下就播放</string>
 </resources>

@@ -41,6 +41,8 @@ open class BaseActivity : Activity() {
     }
 
     protected open val tab: Int = TAB_NONE
+    /** 非分頁畫面也要顯示播放列時設成 true */
+    protected open val showPlayer: Boolean = false
     protected var playerBar: PlayerBar? = null
 
     override fun attachBaseContext(newBase: Context) {
@@ -70,7 +72,7 @@ open class BaseActivity : Activity() {
 
     /** 放入畫面內容；分頁畫面會在下面加上播放列和分頁列 */
     protected fun setPage(content: View, fullPlayer: Boolean = false, onClip: ((Storage.Rec) -> Unit)? = null) {
-        if (tab == TAB_NONE) {
+        if (tab == TAB_NONE && !showPlayer) {
             setContentView(content)
             return
         }
@@ -81,7 +83,7 @@ open class BaseActivity : Activity() {
         val bar = PlayerBar(this, fullPlayer, onClip)
         playerBar = bar
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
-        root.addView(navBar(), LinearLayout.LayoutParams(-1, -2))
+        if (tab != TAB_NONE) root.addView(navBar(), LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
     }
 

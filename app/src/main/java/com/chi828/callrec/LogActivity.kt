@@ -169,7 +169,7 @@ class LogActivity : BaseActivity() {
     }
 
     private fun share() {
-        val text = "LINE錄音-奇奇828 v${BuildConfig.VERSION_NAME} 運作紀錄\n\n" + RecLog.read(this).takeLast(60_000)
+        val text = "通話錄音-奇奇828 v${BuildConfig.VERSION_NAME} 運作紀錄\n\n" + RecLog.read(this).takeLast(60_000)
         val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
         startActivity(Intent.createChooser(i, "分享運作紀錄"))
     }

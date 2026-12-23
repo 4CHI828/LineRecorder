@@ -46,7 +46,13 @@ class RecordingsActivity : BaseActivity() {
     private lateinit var listView: ListView
     private lateinit var search: EditText
     private lateinit var chips: LinearLayout
-    private var selectedApp: String? = null      // null = 全部
+    private var selectedApp: String? = null      // null = 全部、★ = 星號、#xx = 標籤、其他 = 通話軟體
+    private val selected = LinkedHashSet<Long>()   // 多選中的錄音 id
+    private val selecting get() = selected.isNotEmpty()
+    private lateinit var searchRow: LinearLayout
+    private lateinit var selectBar: LinearLayout
+    private lateinit var selectCount: TextView
+    private var transcripts: Map<Long, String> = emptyMap()
 
     private var all: List<Storage.Rec> = emptyList()
     private var rows: List<Any> = emptyList()   // String = 日期標題，Storage.Rec = 錄音
@@ -100,7 +106,7 @@ class RecordingsActivity : BaseActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(6) }
         })
         search = EditText(this).apply {
-            hint = "搜尋名字或備註"
+            hint = "搜尋名字、備註、標籤、逐字稿"
             isSingleLine = true
             textSize = 15f
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
@@ -117,7 +123,10 @@ class RecordingsActivity : BaseActivity() {
             contentDescription = "開啟檔案位置"
             setOnClickListener { openFolder() }
         })
+        searchRow = top
         root.addView(top)
+        selectBar = buildSelectBar()
+        root.addView(selectBar)
 
         // 分類
         chips = LinearLayout(this).apply {
@@ -202,6 +211,7 @@ class RecordingsActivity : BaseActivity() {
         mid.addView(TextView(this).apply { textSize = 12.5f; setTextColor(Ui.muted(this@RecordingsActivity)) })
         fg.addView(mid, LinearLayout.LayoutParams(0, -2, 1f))
         fg.addView(TextView(this).apply { textSize = 14f; setTextColor(Ui.muted(this@RecordingsActivity)) })
+        fg.addView(ImageView(this).apply { visibility = View.GONE }, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(10) })
         frame.addView(fg, FrameLayout.LayoutParams(-1, -2))
         attachSwipe(fg, actionBg)
         return frame
@@ -231,9 +241,31 @@ class RecordingsActivity : BaseActivity() {
         )
         title.compoundDrawablePadding = dp(4)
         val note = Meta.note(this, rec.id)
+        val tags = Meta.tags(this, rec.id)
+        val nMarks = Meta.marks(this, rec.id).size
+        val extra = buildList {
+            if (tags.isNotEmpty()) add(tags.joinToString(" ") { "#$it" })
+            if (nMarks > 0) add("$nMarks 個書籤")
+            if (transcripts.containsKey(rec.id)) add("有逐字稿")
+        }.joinToString(" · ")
         sub.text = "${RecInfo.appOf(rec.name)} · ${timeFmt.format(Date(rec.dateSec * 1000))} · ${Formatter.formatShortFileSize(this, rec.size)}" +
+            (if (extra.isNotEmpty()) "\n$extra" else "") +
             (if (note != null) "\n$note" else "")
         dur.text = if (rec.durationMs > 0) fmtDur(rec.durationMs) else ""
+        val check = fg.getChildAt(3) as ImageView
+        if (selecting) {
+            val on = rec.id in selected
+            check.visibility = View.VISIBLE
+            check.setImageDrawable(Ui.drawable(this, if (on) R.drawable.ic_checked else R.drawable.ic_unchecked, if (on) Ui.GREEN else Ui.muted(this), 26))
+            fg.background = if (on) android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Ui.tint(this@RecordingsActivity, Ui.GREEN, 30))
+                setStroke(dp(1).coerceAtLeast(1), Ui.GREEN)
+            } else Ui.cardBg(this)
+        } else {
+            check.visibility = View.GONE
+            fg.background = Ui.cardBg(this)
+        }
     }
 
     /** 往右滑加星號、往左滑刪除；點一下播放、長按出選單 */
@@ -246,11 +278,17 @@ class RecordingsActivity : BaseActivity() {
         val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                (fg.tag as? Storage.Rec)?.let { PlayerHub.play(this@RecordingsActivity, it, titleOf(it)) }
+                val rec = fg.tag as? Storage.Rec ?: return true
+                when {
+                    selecting -> toggleSelect(rec)
+                    // 點頭像：看跟這個人的所有通話
+                    e.x < dp(64) && RecInfo.hasCaller(rec.name) -> openContact(RecInfo.callerOf(rec.name))
+                    else -> PlayerHub.play(this@RecordingsActivity, rec, titleOf(rec))
+                }
                 return true
             }
             override fun onLongPress(e: MotionEvent) {
-                if (!swiping) (fg.tag as? Storage.Rec)?.let { menu(it) }
+                if (!swiping) (fg.tag as? Storage.Rec)?.let { toggleSelect(it) }
             }
         })
         fg.setOnTouchListener { v, ev ->
@@ -260,7 +298,7 @@ class RecordingsActivity : BaseActivity() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - downX
                     val dy = ev.rawY - downY
-                    if (!swiping && abs(dx) > slop * 2 && abs(dx) > abs(dy) * 1.5f) {
+                    if (!swiping && !selecting && abs(dx) > slop * 2 && abs(dx) > abs(dy) * 1.5f) {
                         swiping = true
                         v.parent?.requestDisallowInterceptTouchEvent(true)
                     }
@@ -311,7 +349,11 @@ class RecordingsActivity : BaseActivity() {
     private fun rebuildChips() {
         chips.removeAllViews()
         val counts = all.groupingBy { RecInfo.appOf(it.name) }.eachCount()
-        if (selectedApp != null && selectedApp != STARRED && !counts.containsKey(selectedApp)) selectedApp = null
+        val tagCounts = HashMap<String, Int>()
+        for (r in all) for (t in Meta.tags(this, r.id)) tagCounts[t] = (tagCounts[t] ?: 0) + 1
+        val sel = selectedApp
+        if (sel != null && sel != STARRED && !counts.containsKey(sel) &&
+            !(sel.startsWith("#") && tagCounts.containsKey(sel.removePrefix("#")))) selectedApp = null
         fun chip(label: String, app: String?, n: Int, iconRes: Int = 0) {
             val on = selectedApp == app
             val tv = TextView(this).apply {
@@ -332,6 +374,7 @@ class RecordingsActivity : BaseActivity() {
         val starCount = all.count { Meta.starred(this, it.id) }
         if (starCount > 0) chip("", STARRED, starCount, R.drawable.ic_star)
         counts.entries.sortedByDescending { it.value }.forEach { chip(it.key, it.key, it.value) }
+        tagCounts.entries.sortedByDescending { it.value }.forEach { chip("#${it.key}", "#${it.key}", it.value) }
     }
 
     private fun dayLabel(sec: Long): String {
@@ -351,9 +394,13 @@ class RecordingsActivity : BaseActivity() {
         val ctx = applicationContext
         Thread {
             val list = Storage.withDurations(ctx, Storage.list(ctx))
+            val tx = Transcriber.all(ctx)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 all = list
+                transcripts = tx
+                selected.retainAll(list.map { it.id }.toSet())
+                updateSelectBar()
                 rebuildRows()
                 val pp = pendingPlay
                 if (pp != null) {
@@ -369,13 +416,17 @@ class RecordingsActivity : BaseActivity() {
         rebuildChips()
         val q = search.text?.toString()?.trim().orEmpty()
         val filtered = all.filter {
-            val appOk = when (selectedApp) {
-                null -> true
-                STARRED -> Meta.starred(this, it.id)
-                else -> RecInfo.appOf(it.name) == selectedApp
+            val sel = selectedApp
+            val appOk = when {
+                sel == null -> true
+                sel == STARRED -> Meta.starred(this, it.id)
+                sel.startsWith("#") -> sel.removePrefix("#") in Meta.tags(this, it.id)
+                else -> RecInfo.appOf(it.name) == sel
             }
             appOk && (q.isEmpty() || RecInfo.callerOf(it.name).contains(q, ignoreCase = true) ||
-                (Meta.note(this, it.id)?.contains(q, ignoreCase = true) == true))
+                (Meta.note(this, it.id)?.contains(q, ignoreCase = true) == true) ||
+                Meta.tags(this, it.id).any { t -> t.contains(q, ignoreCase = true) } ||
+                (transcripts[it.id]?.contains(q, ignoreCase = true) == true))
         }
         val out = mutableListOf<Any>()
         var lastDay = ""
@@ -387,7 +438,7 @@ class RecordingsActivity : BaseActivity() {
         rows = out
         val totalMs = filtered.sumOf { it.durationMs }
         header.text = if (all.isEmpty()) "還沒有錄音" else
-            "共 ${filtered.size} 筆 · 總長 ${fmtDur(totalMs)}　點一下播放，往右滑加星號、往左滑刪除，長按看更多"
+            "共 ${filtered.size} 筆 · 總長 ${fmtDur(totalMs)}　點一下播放・點頭像看這個人的通話・長按多選・左右滑星號／刪除"
         adapter.notifyDataSetChanged()
     }
 
@@ -490,10 +541,16 @@ class RecordingsActivity : BaseActivity() {
             "備註" to { noteDialog(rec) },
             "重新命名" to { renameDialog(rec) },
             "截取片段" to { clipDialog(rec) },
+            "標籤" to { tagDialog(listOf(rec)) },
+            (if (transcripts.containsKey(rec.id)) "查看逐字稿" else "轉成文字（實驗）") to { transcribe(rec) },
+            "多選" to { toggleSelect(rec) },
             "分享" to { share(rec) },
             "開啟檔案位置" to { openFolder() },
         )
-        if (known) items += "以後不錄「$caller」" to { excludeContact(caller) }
+        if (known) {
+            items.add(0, "查看與「$caller」的所有通話" to { openContact(caller) })
+            items += "以後不錄「$caller」" to { excludeContact(caller) }
+        }
         items += "刪除" to { confirmDelete(rec) }
         AlertDialog.Builder(this)
             .setTitle(caller)
@@ -570,7 +627,7 @@ class RecordingsActivity : BaseActivity() {
         }
     }
 
-    /** 用檔案管理員打開 Recordings/LINE錄音 資料夾 */
+    /** 用檔案管理員打開 Recordings/通話錄音 資料夾 */
     private fun openFolder() {
         val folder = Storage.REL.trimEnd('/')
         val docUri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:$folder")
@@ -616,6 +673,9 @@ class RecordingsActivity : BaseActivity() {
         if (PlayerHub.isCurrent(rec.uri)) PlayerHub.stop()
         try {
             contentResolver.delete(rec.uri, null, null)
+            Meta.clear(this, rec.id)
+            Transcriber.delete(this, rec.id)
+            WidgetProvider.refresh(this)
             reload()
         } catch (_: SecurityException) {
             // 重新安裝前錄的檔案不屬於這個 App，要請系統確認
@@ -626,5 +686,183 @@ class RecordingsActivity : BaseActivity() {
                 Toast.makeText(this, "無法刪除：${e2.message}", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    // ───────────── 多選 ─────────────
+
+    private fun buildSelectBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(4), 0)
+            visibility = View.GONE
+        }
+        fun ib(res: Int, desc: String, onClick: () -> Unit) = ImageView(this).apply {
+            setImageDrawable(Ui.drawable(this@RecordingsActivity, res, Ui.text(this@RecordingsActivity), 22))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            contentDescription = desc
+            val ta = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackgroundBorderless))
+            background = ta.getDrawable(0)
+            ta.recycle()
+            setOnClickListener { onClick() }
+            setOnLongClickListener { Toast.makeText(this@RecordingsActivity, desc, Toast.LENGTH_SHORT).show(); true }
+        }
+        bar.addView(ib(R.drawable.ic_close, "取消多選") { exitSelect() })
+        selectCount = TextView(this).apply {
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Ui.text(this@RecordingsActivity))
+        }
+        bar.addView(selectCount, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(ib(R.drawable.ic_select_all, "全選") { selectAllShown() })
+        bar.addView(ib(R.drawable.ic_star_outline, "加星號／取消") { starSelected() })
+        bar.addView(ib(R.drawable.ic_tag, "標籤") { tagDialog(selectedRecs()) })
+        bar.addView(ib(R.drawable.ic_share, "分享") { shareMany(selectedRecs()) })
+        bar.addView(ib(R.drawable.ic_delete, "刪除") { deleteMany(selectedRecs()) })
+        bar.addView(ib(R.drawable.ic_more, "更多") {
+            val list = selectedRecs()
+            if (list.size == 1) menu(list[0]) else Toast.makeText(this, "選一通才能看更多選項", Toast.LENGTH_SHORT).show()
+        })
+        return bar
+    }
+
+    private fun selectedRecs() = all.filter { it.id in selected }
+
+    private fun toggleSelect(rec: Storage.Rec) {
+        if (!selected.remove(rec.id)) selected += rec.id
+        updateSelectBar()
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun exitSelect() {
+        selected.clear()
+        updateSelectBar()
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun selectAllShown() {
+        val shown = rows.filterIsInstance<Storage.Rec>().map { it.id }
+        if (selected.containsAll(shown)) selected.removeAll(shown.toSet()) else selected.addAll(shown)
+        updateSelectBar()
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun updateSelectBar() {
+        if (!::selectBar.isInitialized) return
+        selectBar.visibility = if (selecting) View.VISIBLE else View.GONE
+        searchRow.visibility = if (selecting) View.GONE else View.VISIBLE
+        selectCount.text = "已選 ${selected.size} 通"
+    }
+
+    private fun starSelected() {
+        val list = selectedRecs()
+        val allStarred = list.all { Meta.starred(this, it.id) }
+        list.forEach { Meta.setStar(this, it.id, !allStarred) }
+        Toast.makeText(this, if (allStarred) "已取消 ${list.size} 通的星號" else "已幫 ${list.size} 通加星號", Toast.LENGTH_SHORT).show()
+        rebuildRows()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (selecting) exitSelect() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
+    // ───────────── 標籤 ─────────────
+
+    private fun tagDialog(recs: List<Storage.Rec>) {
+        if (recs.isEmpty()) return
+        val tags = Prefs.tagList(this)
+        val initial = BooleanArray(tags.size) { i -> recs.all { tags[i] in Meta.tags(this, it.id) } }
+        val now = initial.copyOf()
+        val touched = BooleanArray(tags.size)
+        AlertDialog.Builder(this)
+            .setTitle(if (recs.size == 1) "標籤" else "幫 ${recs.size} 通加標籤")
+            .setMultiChoiceItems(tags.toTypedArray(), now) { _, which, checked -> now[which] = checked; touched[which] = true }
+            .setPositiveButton("確定") { _, _ ->
+                for (r in recs) {
+                    val cur = Meta.tags(this, r.id).toMutableList()
+                    tags.forEachIndexed { i, t ->
+                        if (!touched[i]) return@forEachIndexed
+                        if (now[i] && t !in cur) cur += t
+                        if (!now[i]) cur.remove(t)
+                    }
+                    Meta.setTags(this, r.id, cur)
+                }
+                rebuildRows()
+            }
+            .setNeutralButton("新增標籤") { _, _ ->
+                textDialog("新增標籤", "", "例如：客戶、家人", false) { name ->
+                    if (name.isNotBlank()) {
+                        Prefs.setTagList(this, Prefs.tagList(this) + name.replace("\n", " ").trim())
+                        tagDialog(recs)
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    // ───────────── 分享、刪除多通 ─────────────
+
+    private fun shareMany(recs: List<Storage.Rec>) {
+        if (recs.isEmpty()) return
+        if (recs.size == 1) { share(recs[0]); return }
+        val uris = ArrayList(recs.map { it.uri })
+        val i = Intent(Intent.ACTION_SEND_MULTIPLE)
+            .setType("audio/mp4")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val clip = android.content.ClipData.newRawUri("", uris[0])
+        for (k in 1 until uris.size) clip.addItem(android.content.ClipData.Item(uris[k]))
+        i.clipData = clip
+        startActivity(Intent.createChooser(i, "分享 ${recs.size} 通錄音"))
+    }
+
+    private fun deleteMany(recs: List<Storage.Rec>) {
+        if (recs.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setMessage("確定刪除這 ${recs.size} 通錄音？刪除後無法復原。")
+            .setPositiveButton("刪除") { _, _ ->
+                val notMine = ArrayList<Uri>()
+                for (r in recs) {
+                    if (PlayerHub.isCurrent(r.uri)) PlayerHub.stop()
+                    try {
+                        contentResolver.delete(r.uri, null, null)
+                        Meta.clear(this, r.id)
+                        Transcriber.delete(this, r.id)
+                    } catch (_: SecurityException) {
+                        notMine += r.uri
+                    }
+                }
+                if (notMine.isNotEmpty()) {
+                    try {
+                        val pi = MediaStore.createDeleteRequest(contentResolver, notMine)
+                        startIntentSenderForResult(pi.intentSender, 7, null, 0, 0, 0)
+                    } catch (_: Exception) {
+                    }
+                }
+                RecLog.i(this, "刪除了 ${recs.size} 通錄音")
+                selected.clear()
+                updateSelectBar()
+                WidgetProvider.refresh(this)
+                reload()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    // ───────────── 聯絡人、逐字稿 ─────────────
+
+    private fun openContact(name: String) {
+        startActivity(Intent(this, ContactActivity::class.java).putExtra(ContactActivity.EXTRA_NAME, name))
+    }
+
+    private fun transcribe(rec: Storage.Rec) {
+        val text = transcripts[rec.id]
+        if (text != null) {
+            Transcriber.showDialog(this, rec, text) { reload() }
+            return
+        }
+        Transcriber.start(this, rec) { reload() }
     }
 }

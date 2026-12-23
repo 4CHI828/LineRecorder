@@ -33,17 +33,17 @@ jobs:
           VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           echo "VER=$VER" >> "$GITHUB_ENV"
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk "out/LINE-Recorder-chi828-v${VER}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "out/CallRecorder-chi828-v${VER}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: LINE-Recorder-APK
+          name: CallRecorder-APK
           path: out/*.apk
       - name: Publish release (for in-app update)
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VER }}
-          name: LINE錄音-奇奇828 v${{ env.VER }}
+          name: 通話錄音-奇奇828 v${{ env.VER }}
           body: ${{ github.event.head_commit.message }}
           files: out/*.apk
           make_latest: true

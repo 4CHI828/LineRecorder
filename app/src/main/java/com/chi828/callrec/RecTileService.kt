@@ -11,7 +11,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
 /**
- * 快速設定磚「LINE錄音」：顯示目前狀態；點一下手動開始／停止錄音。
+ * 快速設定磚「通話錄音」：顯示目前狀態；點一下手動開始／停止錄音。
  * 長按會打開 App。
  */
 class RecTileService : TileService() {
@@ -70,7 +70,7 @@ class RecTileService : TileService() {
 
     private fun update() {
         val t = qsTile ?: return
-        t.label = "LINE錄音"
+        t.label = "通話錄音"
         when {
             RecorderAccessibilityService.instance == null -> {
                 t.state = Tile.STATE_INACTIVE
