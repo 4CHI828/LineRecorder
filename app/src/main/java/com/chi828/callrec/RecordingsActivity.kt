@@ -902,6 +902,8 @@ class RecordingsActivity : BaseActivity() {
         startActivity(Intent(this, ContactActivity::class.java).putExtra(ContactActivity.EXTRA_NAME, name))
     }
 
+    override fun onTranscriptChanged() = reload()
+
     private fun transcribe(rec: Storage.Rec) {
         val text = transcripts[rec.id]
         if (text != null) {

@@ -1,6 +1,7 @@
 package com.chi828.callrec
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -300,6 +301,8 @@ class PlayerBar(
     private val wave = WaveView(act)
     private val playBtn = ImageButton(act)
     private val speedView = TextView(act)
+    private val textBtn = TextView(act)
+    private var textKey = ""
     private var skipBtn: TextView? = null
     private var boostBtn: TextView? = null
     private var marksRow: LinearLayout? = null
@@ -332,6 +335,15 @@ class PlayerBar(
         mid.addView(titleView)
         mid.addView(timeView)
         top.addView(mid)
+        textBtn.apply {
+            textSize = 12.5f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(9), dp(5), dp(10), dp(5))
+            compoundDrawablePadding = dp(3)
+            setOnClickListener { onText() }
+        }
+        top.addView(textBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         speedView.apply {
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
@@ -400,6 +412,16 @@ class PlayerBar(
         background = ta.getDrawable(0)
         ta.recycle()
         setOnClickListener { onClick() }
+    }
+
+    /** 轉成文字；已經轉過就直接看 */
+    private fun onText() {
+        val r = PlayerHub.rec ?: return
+        val done = { act.onTranscriptChanged(); refresh() }
+        val text = Transcriber.get(act, r.id)
+        if (text != null) { Transcriber.showDialog(act, r, text, done); return }
+        if (PlayerHub.isPlaying) PlayerHub.toggle()
+        Transcriber.start(act, r, done)
     }
 
     private fun toggleBoost() {
@@ -474,6 +496,16 @@ class PlayerBar(
             Ui.drawable(act, if (PlayerHub.isPlaying) R.drawable.ic_pause else R.drawable.ic_play, Ui.GREEN, 30)
         )
         speedView.text = PlayerHub.speedLabel()
+        val id = PlayerHub.rec?.id
+        val key = "$id|${Transcriber.version}"
+        if (id != null && key != textKey) {
+            textKey = key
+            val has = Transcriber.has(act, id)
+            textBtn.text = if (has) "逐字稿" else "轉文字"
+            textBtn.setTextColor(if (has) Color.WHITE else Ui.GREEN)
+            textBtn.background = Ui.rounded(act, if (has) Ui.GREEN else Ui.tint(act), 14)
+            textBtn.setCompoundDrawablesRelative(Ui.drawable(act, R.drawable.ic_transcribe, if (has) Color.WHITE else Ui.GREEN, 15), null, null, null)
+        }
         wave.bins = PlayerHub.wave
         wave.progress = if (dur > 0) pos.toFloat() / dur else 0f
         val markFracs = if (dur > 0) PlayerHub.marks.map { (it.toFloat() / dur).coerceIn(0f, 1f) }.toFloatArray() else FloatArray(0)

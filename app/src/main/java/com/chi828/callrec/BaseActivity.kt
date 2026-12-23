@@ -45,6 +45,8 @@ open class BaseActivity : Activity() {
     /** 非分頁畫面也要顯示播放列時設成 true */
     protected open val showPlayer: Boolean = false
     protected var playerBar: PlayerBar? = null
+    /** 從播放列轉好或刪除逐字稿時呼叫 */
+    open fun onTranscriptChanged() {}
 
     override fun attachBaseContext(newBase: Context) {
         val cfg = Configuration(newBase.resources.configuration)

@@ -28,7 +28,7 @@ import java.io.OutputStream
 
 /**
  * 語音轉文字（實驗）：把錄音解碼成 PCM，透過 pipe 餵給手機內建的語音辨識。
- * 需要 Android 13 以上；先用離線辨識，不行再用一般辨識。逐字稿存在 App 自己的資料夾，不會上傳。
+ * 需要 Android 13 以上；先用離線辨識，不行再用一般辨識。逐字稿存在 App 自己的資料夾。一般辨識可能會把聲音傳到語音服務的伺服器。
  */
 object Transcriber {
 
@@ -45,7 +45,13 @@ object Transcriber {
         return out
     }
 
-    fun delete(c: Context, id: Long) { fileOf(c, id).delete() }
+    /** 逐字稿有變動就加 1，播放列用來更新按鈕 */
+    @Volatile var version = 0
+        private set
+
+    fun has(c: Context, id: Long) = fileOf(c, id).exists()
+
+    fun delete(c: Context, id: Long) { fileOf(c, id).delete(); version++ }
 
     fun supported() = Build.VERSION.SDK_INT >= 33
 
@@ -125,6 +131,7 @@ object Transcriber {
                 when {
                     text.isNotBlank() -> {
                         fileOf(a, rec.id).writeText(text)
+                        version++
                         RecLog.i(a, "逐字稿完成：${RecInfo.callerOf(rec.name)}（${text.length} 字）")
                         onDone()
                         showDialog(a, rec, text, onDone)
