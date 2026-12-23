@@ -20,7 +20,8 @@ object RecName {
         val from = b.indexOf('_') + 1
         if (from == 0) return ""
         val at = STAMP.findAll(b).lastOrNull()?.range?.first ?: return ""
-        return if (at <= from) "" else b.substring(from, at).trimEnd('_')
+        val l = if (at <= from) "" else b.substring(from, at).trimEnd('_')
+        return if (CallNames.isOldMistake(l)) "" else l
     }
 
     /** 真正的對方名字，去掉片段、放大的標示；沒有名字回傳 null */

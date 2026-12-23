@@ -221,22 +221,31 @@ class RecorderAccessibilityService : AccessibilityService() {
         lastScreenScan = now
         val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return
         if (root.packageName?.toString() != pkg) return
-        val texts = ArrayList<String>()
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
+        val seen = ArrayList<CallNames.Seen>()
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Boolean>>()
+        queue.add(root to false)
+        val screen = android.graphics.Rect().also { root.getBoundsInScreen(it) }
+        val sw = screen.width().coerceAtLeast(1)
+        val sh = screen.height().coerceAtLeast(1)
+        val box = android.graphics.Rect()
         var visited = 0
-        while (queue.isNotEmpty() && visited < 400 && texts.size < 25) {
-            val node = queue.removeFirst()
+        while (queue.isNotEmpty() && visited < 400 && seen.size < 40) {
+            val (node, parentButton) = queue.removeFirst()
             visited++
+            node.getBoundsInScreen(box)
+            // 按鈕的字常常包在可以點的小區塊裡；整個畫面都能點的不算按鈕
+            val small = box.width().toLong() * box.height() < sw.toLong() * sh * 12 / 100
+            val button = parentButton || node.className?.contains("Button") == true || (node.isClickable && small)
             val t = node.text?.toString()?.trim()
-            if (!t.isNullOrEmpty() && t !in texts) texts += t
-            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
+            if (!t.isNullOrEmpty() && node.isVisibleToUser && seen.none { it.text == t && it.inButton == button })
+                seen += CallNames.Seen(t, box.height().toFloat() / sh, (box.top - screen.top).toFloat() / sh, button)
+            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it to button) }
         }
-        lastScreenDebug = texts.take(8).joinToString("／") { it.take(20) }
-        val name = texts.firstOrNull { CallState.isNameLike(it) } ?: return
+        lastScreenDebug = seen.take(12).joinToString("／") { it.text.take(20) + if (it.inButton) "[鈕]" else "" }
+        val name = CallNames.pick(seen, CallState.APPS.values) ?: return
         CallState.screenCaller = name
         CallState.screenCallerPkg = pkg
-        RecLog.d(this, "從 ${CallState.labelOf(pkg)} 通話畫面讀到對方名字：$name")
+        RecLog.d(this, "從 ${CallState.labelOf(pkg)} 通話畫面讀到對方名字：$name（畫面：$lastScreenDebug；通知：${CallState.lastNotifDebug ?: "沒有"}）")
     }
 
     // ───────────── 通話判斷 ─────────────
@@ -670,7 +679,12 @@ class RecorderAccessibilityService : AccessibilityService() {
                 if (Prefs.notify(this)) Notifier.show(this, currentWho ?: "", recStart, ses.marks.size)
             }
         }
-        if (currentApp != null && currentCaller == null) CallState.callerFor(currentApp)?.let {
+        // 通知裡的名字比畫面讀到的可靠：後來才出現通知名字時換掉
+        val better = CallState.callerName?.takeIf {
+            !isManual && currentApp != null && currentApp != CallState.PHONE && it != currentCaller && currentCaller != null && currentCaller == CallState.screenCaller
+        }
+        if (better != null) RecLog.d(this, "改用通知裡的名字：$better（原本 $currentCaller）")
+        (better ?: if (currentApp != null && currentCaller == null) CallState.callerFor(currentApp) else null)?.let {
             currentCaller = it
             ses.caller = it
             ses.save()

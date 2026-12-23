@@ -1,4 +1,4 @@
-# 通話錄音-奇奇828（v1.3.8）
+# 通話錄音-奇奇828（v1.3.9）
 
 > 舊名稱「LINE錄音-奇奇828」，v1.3.2 起改名。
 
@@ -110,7 +110,7 @@
 | `FarVoice.kt`、`FarService.kt`、`FarDsp.kt` | 透過 Shizuku 錄對方的聲音、混音 |
 | `Leveler.kt`、`Louder.kt` | 放大小聲的一方 |
 | `Transcriber.kt`、`SpeechPrep.kt` | 轉成文字 |
-| `LineNotificationListener.kt` | 監聽通話通知、抓對方名稱 |
+| `LineNotificationListener.kt`、`CallNames.kt` | 監聽通話通知、分辨對方名稱 |
 | `Support.kt` | 設定、運作紀錄、存檔、通知 |
 | `Player.kt`、`Media.kt` | 播放列、聲波、截取片段 |
 | `MainActivity.kt` | 首頁 |

@@ -447,25 +447,8 @@ object CallState {
         lastNotifDebug = null
     }
 
-    /** 這些字出現在文字裡，就不是人名（按鈕、狀態、App 名稱…） */
-    private val GENERIC = listOf(
-        "通話", "通话", "語音", "语音", "视讯", "視訊", "視頻", "靜音", "静音", "擴音", "免持", "喇叭", "結束", "掛斷", "挂断",
-        "撥號", "撥打", "拨打", "正在", "連線", "連接", "连接", "響鈴", "振鈴", "加密", "鍵盤", "键盘", "新增", "加入", "相機",
-        "鏡頭", "分享", "訊息", "消息", "返回", "最小化", "藍牙", "藍芽", "耳機", "聽筒", "邀請", "未接", "來電", "拒絕", "接聽",
-        "calling", "ringing", "connecting", "call", "mute", "speaker", "video", "camera", "audio", "encrypted",
-        "end-to-end", "message", "bluetooth", "decline", "answer", "invite", "facebook", "http",
-    )
-    private val TIMER = Regex("^[0-9:：.\\s]+$")
-
     /** 看起來像對方名字嗎 */
-    fun isNameLike(s: String?): Boolean {
-        val t = s?.trim() ?: return false
-        if (t.isEmpty() || t.length > 40) return false
-        if (TIMER.matches(t)) return false
-        if (APPS.values.any { it.equals(t, ignoreCase = true) }) return false
-        val low = t.lowercase()
-        return GENERIC.none { low.contains(it) }
-    }
+    fun isNameLike(s: String?): Boolean = CallNames.isNameLike(s, APPS.values)
 
     /** 從通話通知找對方名字：通話人資料 → 標題 → 內文（都要像人名才用） */
     fun callerFromNotification(n: Notification): String? {
