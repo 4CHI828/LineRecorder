@@ -97,6 +97,7 @@ object Transcriber {
     }
 
     fun start(a: Activity, rec: Storage.Rec, onDone: () -> Unit) {
+        if (!BuildConfig.OFFLINE_ASR) { startBuiltIn(a, rec, onDone); return }
         Asr.refresh(a)
         when (Asr.state) {
             Asr.State.READY -> run(a, rec, true, onDone)
@@ -109,10 +110,11 @@ object Transcriber {
     }
 
     private fun startBuiltIn(a: Activity, rec: Storage.Rec, onDone: () -> Unit) {
+        val instead = if (BuildConfig.OFFLINE_ASR) "請改用離線模型。" else "可以到「設定 → 關於 → App 版本」換成含離線語音的完整版。"
         val msg = when {
-            !supported() -> "手機內建的語音轉文字需要 Android 13 以上，請改用離線模型。"
+            !supported() -> "手機內建的語音轉文字需要 Android 13 以上，$instead"
             !SpeechRecognizer.isRecognitionAvailable(a) && !SpeechRecognizer.isOnDeviceRecognitionAvailable(a) ->
-                "這支手機找不到語音辨識服務，請改用離線模型。"
+                "這支手機找不到語音辨識服務，$instead"
             else -> null
         }
         if (msg != null) AlertDialog.Builder(a).setMessage(msg).setPositiveButton("知道了", null).show() else run(a, rec, false, onDone)

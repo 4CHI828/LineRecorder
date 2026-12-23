@@ -21,6 +21,10 @@ import java.security.MessageDigest
 object Asr {
     const val MODEL = "model.int8.onnx"
     const val TOKENS = "tokens.txt"
+    // 給 AsrService（只有完整版有）的代碼
+    const val LOAD = 1
+    const val DECODE = 2
+    private const val SERVICE = "com.chi828.callrec.AsrService"
     private const val NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
     private const val URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$NAME.tar.bz2"
     private const val ARCHIVE_SIZE = 163_002_883L
@@ -107,6 +111,11 @@ object Asr {
         state = State.NONE
         RecLog.i(c, "已刪除離線語音模型")
         changed()
+    }
+
+    /** 精簡版用不到模型：從完整版換過來時清掉，省下約 240 MB */
+    fun cleanForLite(c: Context) {
+        if (dir(c).exists()) { dir(c).deleteRecursively(); RecLog.i(c, "精簡版不含離線語音，已清掉下載的模型") }
     }
 
     private fun poll(c: Context, id: Long) {
@@ -219,17 +228,17 @@ object Asr {
             override fun onServiceConnected(n: ComponentName?, s: IBinder?) { b = s; latch.countDown() }
             override fun onServiceDisconnected(n: ComponentName?) { b = null }
         }
-        private val bound = c.bindService(Intent(c, AsrService::class.java), conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+        private val bound = c.bindService(Intent().setClassName(c, SERVICE), conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
 
         /** 載入模型；失敗會丟例外 */
         fun load() {
             if (!bound || !latch.await(15, java.util.concurrent.TimeUnit.SECONDS)) throw IllegalStateException("辨識程式沒有啟動")
-            val r = call(AsrService.LOAD) { it.writeString(dir(c).path) }
+            val r = call(LOAD) { it.writeString(dir(c).path) }
             if (r.isNotEmpty()) throw IllegalStateException(r)
         }
 
         fun decode(pcm: File, from: Long, count: Int): String {
-            val r = call(AsrService.DECODE) { it.writeString(pcm.path); it.writeLong(from); it.writeInt(count) }
+            val r = call(DECODE) { it.writeString(pcm.path); it.writeLong(from); it.writeInt(count) }
             if (!r.startsWith("+")) throw IllegalStateException(r)
             return r.substring(1)
         }

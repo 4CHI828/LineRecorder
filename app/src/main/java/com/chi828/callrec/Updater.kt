@@ -15,7 +15,11 @@ object Updater {
     const val REPO = "4CHI828/LineRecorder"
     private const val APK_MIME = "application/vnd.android.package-archive"
 
-    data class Release(val version: String, val apkUrl: String, val notes: String)
+    /** apkUrl 是跟目前同一版（完整版／精簡版）的安裝檔，otherUrl 是另一版的 */
+    data class Release(val version: String, val apkUrl: String, val notes: String, val otherUrl: String? = null)
+
+    /** 精簡版的檔名含「-lite-」 */
+    private fun isLite(name: String) = name.contains("-lite-")
 
     /** 要在背景執行緒呼叫 */
     fun fetchLatest(): Release {
@@ -31,14 +35,16 @@ object Updater {
             val version = json.getString("tag_name").removePrefix("v").removePrefix("V")
             val assets = json.getJSONArray("assets")
             var url = ""
+            var other: String? = null
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
-                if (a.getString("name").endsWith(".apk")) {
-                    url = a.getString("browser_download_url"); break
-                }
+                val name = a.getString("name")
+                if (!name.endsWith(".apk")) continue
+                val u = a.getString("browser_download_url")
+                if (isLite(name) == !BuildConfig.OFFLINE_ASR) url = u else other = u
             }
             if (url.isEmpty()) throw IOException("這個版本沒有 APK 檔")
-            return Release(version, url, json.optString("body", ""))
+            return Release(version, url, json.optString("body", ""), other)
         } finally {
             conn.disconnect()
         }
@@ -132,9 +138,29 @@ object UpdateHub {
         }.start()
     }
 
+    /** 換成另一版（完整版／精簡版）：下載最新的另一版並開啟安裝畫面 */
+    fun switchEdition(a: android.app.Activity) {
+        android.widget.Toast.makeText(a, "查詢中…", android.widget.Toast.LENGTH_SHORT).show()
+        Thread {
+            val r = try { Result.success(Updater.fetchLatest()) } catch (e: Exception) { Result.failure(e) }
+            main.post {
+                if (a.isFinishing || a.isDestroyed) return@post
+                val rel = r.getOrNull()
+                val msg = when {
+                    rel == null -> "查詢失敗：${r.exceptionOrNull()?.message}"
+                    rel.otherUrl == null -> "最新版還沒有另一版的安裝檔"
+                    Updater.isNewer(BuildConfig.VERSION_NAME, rel.version) -> "GitHub 上的版本比較舊，不能換"
+                    else -> null
+                }
+                if (msg != null) android.widget.Toast.makeText(a, msg, android.widget.Toast.LENGTH_LONG).show()
+                else start(a, rel!!.copy(apkUrl = rel.otherUrl!!))
+            }
+        }.start()
+    }
+
     /** 直接下載並開啟安裝畫面 */
-    fun start(a: android.app.Activity) {
-        val rel = latest ?: return
+    fun start(a: android.app.Activity, which: Updater.Release? = latest) {
+        val rel = which ?: return
         if (downloading) {
             android.widget.Toast.makeText(a, "下載中 $percent%，好了會自動跳出安裝", android.widget.Toast.LENGTH_SHORT).show()
             return

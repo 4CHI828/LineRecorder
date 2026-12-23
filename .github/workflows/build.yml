@@ -33,7 +33,9 @@ jobs:
           VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           echo "VER=$VER" >> "$GITHUB_ENV"
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk "out/CallRecorder-chi828-v${VER}.apk"
+          cp app/build/outputs/apk/full/release/app-full-release.apk "out/CallRecorder-chi828-v${VER}.apk"
+          cp app/build/outputs/apk/lite/release/app-lite-release.apk "out/CallRecorder-lite-chi828-v${VER}.apk"
+          ls -l out
       - uses: actions/upload-artifact@v4
         with:
           name: CallRecorder-APK
@@ -45,5 +47,13 @@ jobs:
           tag_name: v${{ env.VER }}
           name: 通話錄音-奇奇828 v${{ env.VER }}
           body: ${{ github.event.head_commit.message }}
-          files: out/*.apk
+          files: out/CallRecorder-chi828-v*.apk
+          make_latest: true
+      # 分兩次上傳：v1.3.13 以前的 App 會抓第一個安裝檔，完整版要排前面
+      - name: Add lite edition
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VER }}
+          files: out/CallRecorder-lite-chi828-v*.apk
           make_latest: true

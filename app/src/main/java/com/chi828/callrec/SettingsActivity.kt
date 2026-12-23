@@ -167,7 +167,7 @@ class SettingsActivity : BaseActivity() {
         }
         actionRow(tools, R.drawable.ic_tile, "加到下拉快速設定", "顯示待命狀態，點一下手動開始／停止錄音", { "" }) { addTile() }
         actionRow(tools, R.drawable.ic_widget, "加到桌面小工具", "顯示狀態、今天幾通、最近一通", { "" }) { addWidget() }
-        actionRow(tools, R.drawable.ic_transcribe, "離線語音模型", "轉成文字用，比手機內建的準，聲音不會傳出去", { Asr.text(this) }) { asrDialog() }
+        if (BuildConfig.OFFLINE_ASR) actionRow(tools, R.drawable.ic_transcribe, "離線語音模型", "轉成文字用，比手機內建的準，聲音不會傳出去", { Asr.text(this) }) { asrDialog() }
         actionRow(tools, R.drawable.ic_test, "麥克風測試", "用目前的音源試錄 5 秒", { "" }) { micTest() }
         actionRow(tools, R.drawable.ic_list, "運作紀錄", "查為什麼某通沒錄到",
             { val n = RecLog.todayProblems(this); if (n > 0) "今天 $n 個問題" else "" }) {
@@ -178,6 +178,8 @@ class SettingsActivity : BaseActivity() {
 
         val about = group("關於")
         actionRow(about, R.drawable.ic_rocket, "檢查更新", null, { updateState.ifEmpty { "v${BuildConfig.VERSION_NAME}" } }) { onUpdateClick() }
+        actionRow(about, R.drawable.ic_apps, "App 版本", if (BuildConfig.OFFLINE_ASR) "含離線語音引擎" else "不含離線語音，檔案比較小",
+            { if (BuildConfig.OFFLINE_ASR) "完整版" else "精簡版" }) { editionDialog() }
         actionRow(about, R.drawable.ic_info, "專案頁面", "github.com/${Updater.REPO}", { "" }) {
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/${Updater.REPO}"))) } catch (_: Exception) {}
         }
@@ -398,6 +400,18 @@ class SettingsActivity : BaseActivity() {
                 .setNegativeButton("返回", null)
         }
         b.show()
+    }
+
+    private fun editionDialog() {
+        val full = BuildConfig.OFFLINE_ASR
+        AlertDialog.Builder(this).setTitle(if (full) "換成精簡版？" else "換成完整版？")
+            .setMessage(
+                (if (full) "目前是完整版（約 14 MB）。\n\n精簡版約 2.6 MB，不含離線語音，「轉文字」只能用手機內建的辨識。已下載的語音模型會一起刪掉。"
+                else "目前是精簡版（約 2.6 MB）。\n\n完整版約 14 MB，「轉文字」可以用離線模型，比較準，聲音也不會傳出去。模型要另外下載約 160 MB。") +
+                    "\n\n錄音、設定、逐字稿都會留著。換過去之後，更新也會跟著那一版。"
+            )
+            .setPositiveButton("下載並安裝") { _, _ -> UpdateHub.switchEdition(this) }
+            .setNegativeButton("取消", null).show()
     }
 
     private fun asrDialog() {

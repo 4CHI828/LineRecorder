@@ -18,19 +18,14 @@ import java.io.RandomAccessFile
  */
 class AsrService : Service() {
 
-    companion object {
-        const val LOAD = 1
-        const val DECODE = 2
-    }
-
     private var rec: OfflineRecognizer? = null
     private var hant: Hant? = null
 
     private val binder = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             when (code) {
-                LOAD -> reply?.writeString(attempt { load(data.readString()!!); "" })
-                DECODE -> {
+                Asr.LOAD -> reply?.writeString(attempt { load(data.readString()!!); "" })
+                Asr.DECODE -> {
                     val path = data.readString()!!
                     val from = data.readLong()
                     val count = data.readInt()
