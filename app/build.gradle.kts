@@ -11,8 +11,8 @@ android {
         applicationId = "com.chi828.callrec"
         minSdk = 31
         targetSdk = 34
-        versionCode = 18
-        versionName = "1.3.7"
+        versionCode = 19
+        versionName = "1.3.8"
     }
 
     // 簽章金鑰不放在 repo 裡：GitHub Actions 從 Secrets 還原 app/chi828-release.jks，密碼放在 KS_PASS

@@ -44,6 +44,9 @@ object Leveler {
         }
 
         /** maxFloorDb：背景雜音最多當成多大聲（來源本身很乾淨時設低一點，小聲的人聲才不會被當成雜音） */
+        /** 每 10 毫秒的平均音量 */
+        fun levels(): FloatArray { if (n > 0) flush(); return rms.copyOf(count) }
+
         fun finish(maxFloorDb: Float = 0f): FloatArray {
             if (n > 0) flush()
             return gains(rms.copyOf(count), peak.copyOf(count), maxFloorDb)
@@ -89,9 +92,9 @@ object Leveler {
     }
 
     /** 依序套用倍率（格與格之間平滑過渡） */
-    class Applier(sampleRate: Int, private val gains: FloatArray) {
+    class Applier(sampleRate: Int, private val gains: FloatArray, start: Long = 0L) {
         private val size = blockSize(sampleRate)
-        private var pos = 0L
+        private var pos = start
 
         fun apply(s: ShortArray, len: Int) {
             if (gains.isEmpty()) return

@@ -7,9 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -24,10 +21,9 @@ import android.widget.TextView
 import android.widget.Toast
 import android.widget.LinearLayout
 import java.io.File
-import java.io.OutputStream
 
 /**
- * 語音轉文字（實驗）：把錄音解碼成 PCM，透過 pipe 餵給手機內建的語音辨識。
+ * 語音轉文字（實驗）：把錄音切成小段，透過 pipe 餵給手機內建的語音辨識。
  * 需要 Android 13 以上；先用離線辨識，不行再用一般辨識。逐字稿存在 App 自己的資料夾。一般辨識可能會把聲音傳到語音服務的伺服器。
  */
 object Transcriber {
@@ -105,13 +101,14 @@ object Transcriber {
             return
         }
         val pad = (20 * a.resources.displayMetrics.density).toInt()
-        val status = TextView(a).apply { text = "準備中…"; textSize = 14f; setTextColor(Ui.text(a)) }
-        val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
-        val preview = TextView(a).apply { textSize = 13f; setTextColor(Ui.muted(a)); maxLines = 4 }
+        val status = TextView(a).apply { text = "準備中…"; textSize = 15f; setTextColor(Ui.text(a)) }
+        val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        val time = TextView(a).apply { textSize = 13f; setTextColor(Ui.muted(a)) }
+        val preview = TextView(a).apply { textSize = 13f; setTextColor(Ui.text(a)); maxLines = 6; setPadding(0, pad / 2, 0, 0) }
         val box = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
-            addView(status); addView(bar); addView(preview)
+            addView(status); addView(bar); addView(time); addView(preview)
         }
         val job = Job(a.applicationContext, rec)
         val dlg = AlertDialog.Builder(a)
@@ -120,26 +117,26 @@ object Transcriber {
             .setCancelable(false)
             .setNegativeButton("停止") { _, _ -> job.cancel() }
             .show()
-        job.onProgress = { pct, text ->
-            bar.progress = pct
-            status.text = "辨識中… $pct%（${job.engineLabel}）"
-            if (text.isNotBlank()) preview.text = text.takeLast(160)
+        dlg.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        job.onUpdate = {
+            bar.progress = (job.fraction * 1000).toInt()
+            status.text = job.status
+            time.text = job.timeText()
+            val p = job.preview()
+            if (p.isNotBlank()) preview.text = p.takeLast(200)
         }
         job.onFinish = { text, error ->
             try { dlg.dismiss() } catch (_: Exception) {}
-            if (!a.isFinishing) {
-                when {
-                    text.isNotBlank() -> {
-                        fileOf(a, rec.id).writeText(text)
-                        version++
-                        RecLog.i(a, "逐字稿完成：${RecInfo.callerOf(rec.name)}（${text.length} 字）")
-                        onDone()
-                        showDialog(a, rec, text, onDone)
-                    }
-                    error != null -> AlertDialog.Builder(a).setTitle("沒辦法轉成文字").setMessage(error)
-                        .setPositiveButton("知道了", null).show()
-                    else -> Toast.makeText(a, "已停止", Toast.LENGTH_SHORT).show()
-                }
+            if (text.isNotBlank()) {
+                fileOf(a, rec.id).writeText(text)
+                version++
+                RecLog.i(a, "逐字稿完成：${RecInfo.callerOf(rec.name)}（${text.length} 字，${job.engine}，花了 ${fmtDur(job.elapsed())}）")
+            } else if (error != null) RecLog.i(a, "⚠ 轉成文字失敗（${job.engine}）：$error")
+            if (!a.isFinishing && !a.isDestroyed) when {
+                text.isNotBlank() -> { onDone(); showDialog(a, rec, text, onDone) }
+                error != null -> AlertDialog.Builder(a).setTitle("沒辦法轉成文字").setMessage(error)
+                    .setPositiveButton("知道了", null).show()
+                else -> Toast.makeText(a, "已停止", Toast.LENGTH_SHORT).show()
             }
         }
         job.begin()
@@ -147,239 +144,309 @@ object Transcriber {
 
     // ───────────── 實際辨識 ─────────────
 
+    /**
+     * 先轉成 16000 Hz 並把小聲的一方拉高，再切成每段約 25 秒，一段一段辨識。
+     * 有些手機的辨識程式會中途停住不回應，所以每段都有時間限制：先放慢再試一次，還是不行就跳過。
+     * 除了準備聲音和餵資料，其他都在主執行緒。
+     */
     private class Job(val c: Context, val rec: Storage.Rec) {
-        val main = Handler(Looper.getMainLooper())
-        var onProgress: (Int, String) -> Unit = { _, _ -> }
+        private val main = Handler(Looper.getMainLooper())
+        var onUpdate: () -> Unit = {}
         var onFinish: (String, String?) -> Unit = { _, _ -> }
-        var engineLabel = ""
+        var engine = "準備聲音"
+        var status = "準備聲音…"
+        @Volatile var fraction = 0f
 
-        private val parts = StringBuilder()
-        private var recognizer: SpeechRecognizer? = null
-        private var feeder: Thread? = null
+        private val pcm = File(c.cacheDir, "speech_${rec.id}.pcm")
+        private val began = System.currentTimeMillis()
+        private var speechBegan = 0L
+        private var parts: List<SpeechPrep.Part> = emptyList()
+        private var gains = FloatArray(0)
+        private val texts = java.util.TreeMap<Long, String>()     // 開始時間 → 文字
+        private var index = 0
+        private var doneMs = 0L
+        private var totalMs = 1L
+        private var skipped = 0
+        private var fails = 0                 // 連續幾段沒有回應或出錯
+        private var lastError = ""
+
+        private var onDevice = false
+        private var slow = false              // 辨識程式跟不上時改用正常速度餵
+        private var sr: SpeechRecognizer? = null
         private var readFd: ParcelFileDescriptor? = null
-        @Volatile private var cancelled = false
-        @Volatile private var finished = false
-        private var triedCloud = false
-        @Volatile private var gen = 0          // 第幾次嘗試；上一次留下的執行緒不能影響這一次
-        private var startedAt = 0L
-        @Volatile private var progress = 0
+        @Volatile private var session = 0     // 第幾次辨識；舊的回呼一律不理
+        @Volatile private var fedMs = 0L      // 這一段餵到哪
+        private var partFrom = 0L             // 這次從這一段的哪裡開始
+        private var partial = ""
+        private val heard = StringBuilder()   // 這一段已經確定的文字
+        private var lastSign = 0L             // 最後一次有動靜
+        @Volatile private var over = false
+
+        fun elapsed() = System.currentTimeMillis() - began
+
+        fun timeText(): String {
+            val used = "已經 ${fmtDur(elapsed())}"
+            if (speechBegan == 0L) return used
+            val did = doneMs + fedMs
+            if (did < 8000) return "$used · 計算剩餘時間中…"
+            val left = (System.currentTimeMillis() - speechBegan) * (totalMs - did).coerceAtLeast(0) / did
+            return "$used · 大約還要 ${fmtDur(left + 1000)}"
+        }
+
+        fun preview() = (texts.values.joinToString("\n") + "\n" + heard + partial).trim()
+
+        private val tick = object : Runnable {
+            override fun run() {
+                if (over) return
+                if (speechBegan > 0) {
+                    fraction = ((doneMs + fedMs).toFloat() / totalMs).coerceIn(0f, 1f)
+                    status = "第 ${minOf(index + 1, parts.size)}／${parts.size} 段（$engine）" + if (skipped > 0) " · 跳過 $skipped 段" else ""
+                    // 12 秒完全沒動靜：當作卡住
+                    if (System.currentTimeMillis() - lastSign > 12_000) partFailed("沒有回應")
+                }
+                if (!over) { onUpdate(); main.postDelayed(this, 500) }
+            }
+        }
 
         fun begin() {
-            val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(c)
-            attempt(onDevice)
-        }
-
-        fun cancel() {
-            cancelled = true
-            cleanup()
-            finish(null)
-        }
-
-        private fun attempt(onDevice: Boolean) {
-            cleanup()
-            if (!onDevice) triedCloud = true
-            engineLabel = if (onDevice) "手機離線辨識" else "一般語音辨識"
-            startedAt = System.currentTimeMillis()
-            val my = ++gen
-            progress = 0
-            // 先解碼拿到取樣率，再開始辨識
-            val pipe = ParcelFileDescriptor.createPipe()
-            val readSide = pipe[0]
-            readFd = readSide
-            val out = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
-            feeder = Thread {
-                decode(out, my) { rate ->
-                    main.post { if (my == gen) startRecognizer(onDevice, readSide, rate) }
+            main.post(tick)
+            Thread {
+                try {
+                    prepare()
+                    main.post {
+                        if (over) return@post
+                        if (parts.none { it.speech }) { finish("這段錄音沒有聲音，沒辦法轉成文字。"); return@post }
+                        onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(c)
+                        startEngine()
+                    }
+                } catch (e: Exception) {
+                    main.post { finish("讀取錄音失敗：${e.message}") }
                 }
-            }.apply { start() }
+            }.start()
         }
 
-        private fun startRecognizer(onDevice: Boolean, readSide: ParcelFileDescriptor, rate: Int) {
-            if (cancelled || finished) return
-            val sr = try {
-                if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(c) else SpeechRecognizer.createSpeechRecognizer(c)
-            } catch (e: Exception) {
-                fail("沒辦法啟動語音辨識：${e.message}", canRetry = onDevice)
-                return
+        private fun prepare() {
+            var rs: SpeechPrep.Resampler? = null
+            val meter = Leveler.Meter(SpeechPrep.RATE)
+            pcm.outputStream().buffered(65536).use { out ->
+                Louder.decode(c, rec.uri, { fraction = it / 100f }, { over }) { s, len, rate ->
+                    val o = (rs ?: SpeechPrep.Resampler(rate).also { rs = it }).process(s, len)
+                    meter.add(o, o.size)
+                    out.write(bytes(o, o.size))
+                }
             }
-            recognizer = sr
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onPartialResults(partialResults: Bundle?) {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
+            val lv = meter.levels()
+            gains = meter.finish()
+            parts = SpeechPrep.split(lv)
+            totalMs = parts.filter { it.speech }.sumOf { it.ms }.coerceAtLeast(1)
+        }
 
-                override fun onSegmentResults(segmentResults: Bundle) {
-                    take(segmentResults)
-                    onProgress(progress, parts.toString())
-                }
+        private fun bytes(s: ShortArray, n: Int) = ByteArray(n * 2).also { b ->
+            for (i in 0 until n) { b[i * 2] = s[i].toByte(); b[i * 2 + 1] = (s[i].toInt() shr 8).toByte() }
+        }
 
-                override fun onEndOfSegmentedSession() = finish(null)
+        private fun startEngine() {
+            engine = if (onDevice) "手機離線辨識" else "一般語音辨識"
+            fraction = 0f
+            index = 0
+            doneMs = 0
+            fails = 0
+            skipped = 0
+            slow = false
+            texts.clear()
+            speechBegan = System.currentTimeMillis()
+            startPart(0)
+        }
 
-                override fun onResults(results: Bundle?) {
-                    if (results != null) take(results)
-                    finish(null)
-                }
-
-                override fun onError(error: Int) {
-                    if (finished || cancelled) return
-                    // 已經有內容：當作完成
-                    if (parts.isNotBlank() && error != SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED) { finish(null); return }
-                    val retry = onDevice && !triedCloud && SpeechRecognizer.isRecognitionAvailable(c)
-                    fail(errorText(error), canRetry = retry)
-                }
-            })
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
-                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readSide)
-                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, rate)
-                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-                putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-                putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
-            }
+        /** 開始辨識第 index 段；fromMs = 從這一段的第幾毫秒開始（辨識程式提早結束時接著做） */
+        private fun startPart(fromMs: Long) {
+            while (index < parts.size && !parts[index].speech) index++
+            if (index >= parts.size) { finish(null); return }
+            if (fromMs == 0L) heard.setLength(0)
+            partial = ""
+            fedMs = fromMs
+            partFrom = fromMs
+            lastSign = System.currentTimeMillis()
+            val my = ++session
+            val part = parts[index]
             try {
-                sr.startListening(intent)
+                val pipe = ParcelFileDescriptor.createPipe()
+                readFd = pipe[0]
+                val r = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(c) else SpeechRecognizer.createSpeechRecognizer(c)
+                sr = r
+                r.setRecognitionListener(Listener(my))
+                r.startListening(intent(pipe[0]))
+                val pace = if (slow) 1.0 else 3.0
+                Thread { feed(ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]), part, fromMs, my, pace) }.start()
             } catch (e: Exception) {
-                fail("語音辨識啟動失敗：${e.message}", canRetry = onDevice)
+                partFailed("${e.javaClass.simpleName} ${e.message ?: ""}")
             }
         }
 
-        private fun take(b: Bundle) {
-            val list = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
-            val t = list.firstOrNull()?.trim().orEmpty()
-            if (t.isEmpty()) return
-            if (parts.isNotEmpty()) parts.append(if (t.length > 20) "\n" else "，")
-            parts.append(t)
+        private fun intent(fd: ParcelFileDescriptor) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, c.packageName)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
+            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, fd)
+            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, SpeechPrep.RATE)
+            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+            putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
         }
 
-        private fun fail(msg: String, canRetry: Boolean) {
-            if (canRetry) {
-                RecLog.i(c, "⚠ 離線辨識失敗（$msg），改用一般語音辨識")
-                parts.setLength(0)
-                main.post { if (!cancelled) attempt(onDevice = false) }
-                return
+        /** 照固定速度餵一段聲音，最後補一點靜音讓辨識程式知道說完了 */
+        private fun feed(out: ParcelFileDescriptor.AutoCloseOutputStream, part: SpeechPrep.Part, fromMs: Long, my: Int, pace: Double) {
+            try {
+                out.use { o ->
+                    java.io.RandomAccessFile(pcm, "r").use { f ->
+                        val perMs = SpeechPrep.RATE / 1000
+                        val first = (part.startMs + fromMs) * perMs
+                        f.seek(first * 2)
+                        var left = (part.ms - fromMs) * perMs
+                        val ap = Leveler.Applier(SpeechPrep.RATE, gains, first)
+                        val s = ShortArray(1600)                       // 0.1 秒
+                        val ins = java.io.FileInputStream(f.fd)
+                        val t0 = android.os.SystemClock.elapsedRealtime()
+                        var sent = 0L
+                        while (left > 0 && my == session && !over) {
+                            val n = minOf(FarDsp.readShorts(ins, s).toLong(), left).toInt()
+                            if (n == 0) break
+                            ap.apply(s, n)
+                            o.write(bytes(s, n))
+                            left -= n
+                            sent += n / perMs
+                            if (my == session) { fedMs = fromMs + sent; lastSign = System.currentTimeMillis() }
+                            val wait = (sent / pace).toLong() - (android.os.SystemClock.elapsedRealtime() - t0)
+                            if (wait > 0) Thread.sleep(wait)
+                        }
+                        if (my == session && !over) o.write(ByteArray(SpeechPrep.RATE))      // 0.5 秒靜音
+                    }
+                }
+            } catch (_: Exception) {
+                // 辨識程式先關掉了：結果由回呼處理
             }
-            cleanup()
-            finish(msg)
         }
 
-        private fun finish(error: String?) {
-            if (finished) return
-            finished = true
-            main.post {
-                cleanup()
-                val text = parts.toString().trim()
-                if (cancelled) onFinish("", null)
-                else onFinish(text, if (text.isEmpty()) (error ?: "這段錄音沒有辨識出文字。") else null)
+        private inner class Listener(val my: Int) : RecognitionListener {
+            private fun live() = my == session && !over
+            private fun first(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+            private fun take(b: Bundle?) {
+                val t = first(b)
+                if (t.isNotEmpty()) { if (heard.isNotEmpty()) heard.append("，"); heard.append(t); partial = "" }
+            }
+
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (!live()) return
+                lastSign = System.currentTimeMillis()
+                first(partialResults).let { if (it.isNotEmpty()) partial = it }
+            }
+            override fun onSegmentResults(segmentResults: Bundle) {
+                if (live()) { lastSign = System.currentTimeMillis(); take(segmentResults) }
+            }
+            override fun onEndOfSegmentedSession() { if (live()) partDone() }
+            override fun onResults(results: Bundle?) {
+                if (!live()) return
+                take(results)
+                // 有些辨識程式講完一句就結束：從停下來的地方接著做
+                val part = parts[index]
+                if (part.ms - fedMs > 2000 && fedMs - partFrom > 1000) { val at = fedMs; close(); main.postDelayed({ if (!over) startPart(at) }, 200) }
+                else partDone()
+            }
+            override fun onError(error: Int) {
+                if (!live()) return
+                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) partDone()
+                else partFailed(errorText(error))
             }
         }
 
-        private fun cleanup() {
-            try { recognizer?.cancel() } catch (_: Exception) {}
-            try { recognizer?.destroy() } catch (_: Exception) {}
-            recognizer = null
-            feeder?.interrupt()
-            feeder = null
-            // 關掉讀取端，卡在寫入的解碼執行緒就會結束
+        private fun close() {
+            session++
+            try { sr?.cancel() } catch (_: Exception) {}
+            try { sr?.destroy() } catch (_: Exception) {}
+            sr = null
+            // 關掉讀取端，卡在寫入的執行緒就會結束
             try { readFd?.close() } catch (_: Exception) {}
             readFd = null
         }
 
-        /** 用 MediaCodec 解碼成 16-bit PCM，轉成單聲道寫進 pipe */
-        private fun decode(out: OutputStream, my: Int, onFormat: (Int) -> Unit) {
-            val ex = MediaExtractor()
-            var codec: MediaCodec? = null
-            try {
-                ex.setDataSource(c, rec.uri, null)
-                var track = -1
-                for (i in 0 until ex.trackCount) {
-                    if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { track = i; break }
+        /** 把這一段目前的文字存起來 */
+        private fun keep() {
+            val t = (heard.toString() + (if (heard.isNotEmpty() && partial.isNotEmpty()) "，" else "") + partial).trim()
+            if (t.isNotEmpty()) texts[parts[index].startMs] = t
+            heard.setLength(0)
+            partial = ""
+        }
+
+        private fun nextPart(delay: Long) {
+            doneMs += parts[index].ms
+            fedMs = 0
+            index++
+            lastSign = System.currentTimeMillis() + delay
+            main.postDelayed({ if (!over) startPart(0) }, delay)
+        }
+
+        private fun partDone() {
+            close()
+            keep()
+            fails = 0
+            nextPart(150)
+        }
+
+        private fun partFailed(why: String) {
+            close()
+            lastError = why
+            RecLog.d(c, "轉文字第 ${index + 1} 段（$engine${if (slow) "，慢速" else ""}）：$why")
+            val gotAny = heard.isNotEmpty() || partial.isNotEmpty()
+            when {
+                gotAny -> { keep(); fails = 0; nextPart(500) }              // 有一部分文字就留著
+                texts.isEmpty() && onDevice && fails >= (if (why == "沒有回應") 1 else 0) && SpeechRecognizer.isRecognitionAvailable(c) -> {
+                    RecLog.i(c, "⚠ 手機離線辨識不能用（$why），改用一般語音辨識")
+                    onDevice = false
+                    lastSign = System.currentTimeMillis()
+                    main.postDelayed({ if (!over) startEngine() }, 500)
                 }
-                if (track < 0) { main.post { fail("找不到聲音資料", false) }; return }
-                ex.selectTrack(track)
-                val fmt = ex.getTrackFormat(track)
-                val durUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else rec.durationMs * 1000
-                codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
-                codec.configure(fmt, null, null, 0)
-                codec.start()
-                var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                var announced = false
-                val info = MediaCodec.BufferInfo()
-                var inputDone = false
-                var outputDone = false
-                while (!outputDone && !cancelled && !finished && my == gen && !Thread.currentThread().isInterrupted) {
-                    if (!inputDone) {
-                        val ii = codec.dequeueInputBuffer(10_000)
-                        if (ii >= 0) {
-                            val buf = codec.getInputBuffer(ii)!!
-                            val n = ex.readSampleData(buf, 0)
-                            if (n < 0) {
-                                codec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                inputDone = true
-                            } else {
-                                codec.queueInputBuffer(ii, 0, n, ex.sampleTime, 0)
-                                ex.advance()
-                            }
-                        }
-                    }
-                    val oi = codec.dequeueOutputBuffer(info, 10_000)
-                    when {
-                        oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            val of = codec.outputFormat
-                            channels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                            if (!announced) { announced = true; onFormat(of.getInteger(MediaFormat.KEY_SAMPLE_RATE)) }
-                        }
-                        oi >= 0 -> {
-                            if (!announced) { announced = true; onFormat(fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)) }
-                            if (info.size > 0) {
-                                val buf = codec.getOutputBuffer(oi)!!
-                                buf.position(info.offset)
-                                buf.limit(info.offset + info.size)
-                                val bytes = ByteArray(info.size)
-                                buf.get(bytes)
-                                out.write(if (channels > 1) toMono(bytes, channels) else bytes)
-                                if (durUs > 0) {
-                                    val pct = (info.presentationTimeUs * 100 / durUs).toInt().coerceIn(0, 99)
-                                    if (pct != progress) { progress = pct; main.post { if (!finished) onProgress(pct, parts.toString()) } }
-                                }
-                            }
-                            codec.releaseOutputBuffer(oi, false)
-                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
-                        }
-                    }
+                !slow -> { slow = true; fails++; retry() }                  // 放慢再試一次
+                else -> {
+                    skipped++
+                    fails++
+                    if (fails >= 4) finish("$why\n\n這支手機的$engine 可能不支援讀取錄音檔。") else nextPart(800)
                 }
-            } catch (e: Exception) {
-                // pipe 被關掉（取消或辨識結束）時會丟例外，這是正常的
-                if (!cancelled && !finished && my == gen && progress < 5) main.post { if (my == gen) fail("讀取錄音失敗：${e.message}", false) }
-            } finally {
-                try { codec?.stop() } catch (_: Exception) {}
-                try { codec?.release() } catch (_: Exception) {}
-                try { ex.release() } catch (_: Exception) {}
-                try { out.close() } catch (_: Exception) {}
             }
         }
 
-        private fun toMono(b: ByteArray, ch: Int): ByteArray {
-            val frames = b.size / (2 * ch)
-            val o = ByteArray(frames * 2)
-            for (f in 0 until frames) {
-                var sum = 0
-                for (k in 0 until ch) {
-                    val i = (f * ch + k) * 2
-                    sum += (b[i].toInt() and 0xff) or (b[i + 1].toInt() shl 8)
-                }
-                val v = sum / ch
-                o[f * 2] = (v and 0xff).toByte()
-                o[f * 2 + 1] = (v shr 8).toByte()
-            }
-            return o
+        private fun retry() {
+            fedMs = 0
+            lastSign = System.currentTimeMillis() + 800
+            main.postDelayed({ if (!over) startPart(0) }, 800)
+        }
+
+        fun cancel() {
+            if (over) return
+            if (speechBegan > 0 && index < parts.size) keep()
+            finish(null)
+        }
+
+        private fun finish(error: String?) {
+            if (over) return
+            val complete = speechBegan > 0 && index >= parts.size
+            over = true
+            close()
+            Thread { pcm.delete() }.start()
+            val body = texts.entries.joinToString("\n") { "[${fmtDur(it.key)}] ${it.value}" }
+            val note = listOfNotNull(
+                if (!complete) "只轉了前面一部分" else null, if (skipped > 0) "有 $skipped 段沒有辨識出來" else null
+            ).joinToString("，")
+            val text = if (body.isEmpty() || note.isEmpty()) body else "$body\n\n（$note）"
+            onFinish(text, error ?: if (complete && body.isEmpty()) "這段錄音沒有辨識出文字。${if (skipped > 0) "\n$lastError" else ""}" else null)
         }
 
         private fun errorText(e: Int) = when (e) {
