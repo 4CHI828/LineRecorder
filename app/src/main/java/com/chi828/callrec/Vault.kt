@@ -131,16 +131,19 @@ object Vault {
         val out = File(s.dir, "mix.m4a")
         out.delete()
         var touched = false
+        var speakers: String? = null
         // 長通話要處理一陣子，別讓手機睡著
         val lock = try {
             c.getSystemService(android.os.PowerManager::class.java)
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "callrec:mix").apply { acquire(20 * 60 * 1000L) }
         } catch (_: Exception) { null }
         try {
-            if (!Louder.mixFar(c, target, far, out, phone = s.app == CallState.PHONE)) return
+            if (!Louder.mixFar(c, target, far, out, phone = s.app == CallState.PHONE,
+                    zoneFile = File(s.dir, FarVoice.ZONE)) { speakers = it }) return
             touched = true
             val o = c.contentResolver.openOutputStream(target, "rwt") ?: throw IllegalStateException("無法開啟檔案")
             o.use { d -> out.inputStream().use { it.copyTo(d) } }
+            speakers?.let { Transcriber.setSpeakers(c, android.content.ContentUris.parseId(target), it) }
             RecLog.i(c, "已加入 Shizuku 錄到的對方聲音")
         } catch (e: Exception) {
             RecLog.i(c, "⚠ 對方聲音合成失敗，只保留麥克風的錄音：${e.javaClass.simpleName} ${e.message ?: ""}")

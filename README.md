@@ -1,4 +1,4 @@
-# 通話錄音-奇奇828（v1.3.12）
+# 通話錄音-奇奇828（v1.3.13）
 
 > 舊名稱「LINE錄音-奇奇828」，v1.3.2 起改名。
 
@@ -20,7 +20,7 @@
 |:---:|:---:|:---:|
 | <img src="screenshots/select.png" width="180"> | <img src="screenshots/widget.png" width="180"> | <img src="screenshots/setup.png" width="180"> |
 
-> 以上是依照 v1.3.8 程式碼畫的介面示意圖，名字、數字和逐字稿都是示範資料；實際畫面會依手機系統略有不同。
+> 以上是依照 v1.3.13 程式碼畫的介面示意圖，名字、數字和逐字稿都是示範資料；實際畫面會依手機系統略有不同。
 
 ## 第一次使用
 
@@ -74,8 +74,10 @@
 
 ### 轉成文字（實驗）
 - 播放時按播放列的「**轉文字**」，會從停頓的地方一句一句辨識，並顯示剩餘時間；轉好後可以複製、分享，也搜尋得到。
-- 需要 Android 13 以上，準確度和能不能用要看手機內建的語音辨識。
-- 會先用手機的離線辨識；不能用時改用一般語音辨識，**聲音可能會傳到語音服務的伺服器**。逐字稿存在手機裡。
+- **離線模型（建議，v1.3.13）**：第一次使用時下載約 160 MB（安裝後約 240 MB），之後完全離線，**聲音不會傳出去**。支援國語、粵語、英文、日文、韓文，不支援台語。可以在「設定 → 工具 → 離線語音模型」刪除。
+- 沒下載模型時，可以用手機內建的語音辨識（Android 13 以上）；離線辨識不能用時會改用一般語音辨識，**聲音可能會傳到語音服務的伺服器**。
+- **標出誰在講話**（v1.3.13）：用耳機通話、而且 Shizuku 有錄到對方時，每句前面會標「我」或對方的名字。聽筒、擴音和以前的錄音沒有分開錄，不會標。
+- 逐字稿存在手機裡。
 
 ### 整理
 - 星號、備註、標籤（可自訂）、重新命名，可以用名字、備註、標籤、逐字稿搜尋。
@@ -111,6 +113,8 @@
 | `FarVoice.kt`、`FarService.kt`、`FarDsp.kt` | 透過 Shizuku 錄對方的聲音、混音 |
 | `Leveler.kt`、`Louder.kt` | 放大小聲的一方 |
 | `Transcriber.kt`、`SpeechPrep.kt` | 轉成文字 |
+| `Speakers.kt` | 分辨是自己還是對方在講話 |
+| `Asr.kt`、`AsrService.kt`、`Bzip2.kt`、`Hant.kt` | 離線語音模型：下載、辨識、簡體轉繁體 |
 | `LineNotificationListener.kt`、`CallNames.kt` | 監聽通話通知、分辨對方名稱 |
 | `Support.kt` | 設定、運作紀錄、存檔、通知 |
 | `Player.kt`、`Media.kt` | 播放列、聲波、截取片段 |
@@ -121,3 +125,11 @@
 | `Updater.kt`、`Backup.kt` | 更新、設定備份／還原 |
 | `WidgetProvider.kt`、`RecTileService.kt`、`ActionReceiver.kt` | 桌面小工具、快速設定按鈕、通知按鈕 |
 | `WatchdogJob.kt` | 定時檢查錄音服務 |
+
+## 使用的開放原始碼
+
+- [Shizuku-API](https://github.com/RikkaApps/Shizuku-API)
+- [scrcpy](https://github.com/Genymobile/scrcpy)（Apache License 2.0）：系統音訊擷取的做法
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)（Apache License 2.0）和 [ONNX Runtime](https://github.com/microsoft/onnxruntime)（MIT）：離線語音辨識引擎
+- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)：語音模型，由 App 從 sherpa-onnx 的官方發布頁下載，依其模型授權使用
+- [OpenCC](https://github.com/BYVoid/OpenCC)（Apache License 2.0）：簡體轉繁體字典

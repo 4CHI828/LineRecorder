@@ -67,12 +67,14 @@ class SettingsActivity : BaseActivity() {
         super.onResume()
         FarVoice.onChange = { refresh() }
         FarVoice.connect()
+        Asr.onChange = { refresh() }
         refresh()
     }
 
     override fun onPause() {
         super.onPause()
         FarVoice.onChange = null
+        Asr.onChange = null
     }
 
     @Deprecated("Deprecated in Java")
@@ -165,6 +167,7 @@ class SettingsActivity : BaseActivity() {
         }
         actionRow(tools, R.drawable.ic_tile, "加到下拉快速設定", "顯示待命狀態，點一下手動開始／停止錄音", { "" }) { addTile() }
         actionRow(tools, R.drawable.ic_widget, "加到桌面小工具", "顯示狀態、今天幾通、最近一通", { "" }) { addWidget() }
+        actionRow(tools, R.drawable.ic_transcribe, "離線語音模型", "轉成文字用，比手機內建的準，聲音不會傳出去", { Asr.text(this) }) { asrDialog() }
         actionRow(tools, R.drawable.ic_test, "麥克風測試", "用目前的音源試錄 5 秒", { "" }) { micTest() }
         actionRow(tools, R.drawable.ic_list, "運作紀錄", "查為什麼某通沒錄到",
             { val n = RecLog.todayProblems(this); if (n > 0) "今天 $n 個問題" else "" }) {
@@ -393,6 +396,20 @@ class SettingsActivity : BaseActivity() {
                 }
                 .setNeutralButton("關閉功能") { _, _ -> FarVoice.setEnabled(this, false) }
                 .setNegativeButton("返回", null)
+        }
+        b.show()
+    }
+
+    private fun asrDialog() {
+        Asr.refresh(this)
+        val b = AlertDialog.Builder(this).setTitle("離線語音模型")
+        when (Asr.state) {
+            Asr.State.NONE -> { Asr.askDownload(this, null); return }
+            Asr.State.DOWNLOADING -> b.setMessage("下載中 ${Asr.percent}%。可以離開這個畫面，下載完會自動安裝。")
+                .setPositiveButton("知道了", null).setNeutralButton("取消下載") { _, _ -> Asr.cancel(this) }
+            Asr.State.INSTALLING -> b.setMessage("安裝中 ${Asr.percent}%，大約要一分鐘。").setPositiveButton("知道了", null)
+            Asr.State.READY -> b.setMessage("已下載，佔約 240 MB。播放錄音時按「轉文字」就會使用。\n\nSenseVoice（FunAudioLLM）＋ sherpa-onnx")
+                .setPositiveButton("知道了", null).setNeutralButton("刪除模型") { _, _ -> Asr.delete(this) }
         }
         b.show()
     }

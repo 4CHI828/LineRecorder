@@ -54,16 +54,24 @@ object Louder {
     }
 
     /** 把 Shizuku 抓到的對方聲音混進麥克風的錄音，寫到 out。沒有可用的對方聲音回傳 false */
-    fun mixFar(c: Context, mic: Uri, far: java.io.File, out: java.io.File, phone: Boolean = false): Boolean {
+    fun mixFar(c: Context, mic: Uri, far: java.io.File, out: java.io.File, phone: Boolean = false, zoneFile: java.io.File? = null, onSpeakers: (String) -> Unit = {}): Boolean {
         val scan = far.inputStream().buffered().use { FarDsp.scan(it) }
         if (scan.peak < 150) return false
         // 電話線路有時已經包含自己的聲音：再加上麥克風會變成兩層，那就改用線路的
         var replace: BooleanArray? = null
+        var m: Leveler.Meter? = null
+        decode(c, mic, {}, { false }) { s, len, sr -> (m ?: Leveler.Meter(sr).also { m = it }).add(s, len) }
+        val micLv = m?.levels() ?: FloatArray(0)
         if (phone) {
-            var m: Leveler.Meter? = null
-            decode(c, mic, {}, { false }) { s, len, sr -> (m ?: Leveler.Meter(sr).also { m = it }).add(s, len) }
-            if (FarDsp.includesMe(m?.levels() ?: FloatArray(0), scan.levels)) replace = FarDsp.activeZone(scan.levels)
+            if (FarDsp.includesMe(micLv, scan.levels)) replace = FarDsp.activeZone(scan.levels)
             RecLog.i(c, if (replace != null) "電話線路已包含雙方聲音，直接使用" else "電話線路只有對方，跟麥克風合在一起")
+        }
+        // 記下每個時間是誰在講話，轉文字時標「我」和對方
+        if (zoneFile?.exists() == true) try {
+            val zone = Speakers.zone(zoneFile.readLines(), maxOf(micLv.size, scan.levels.size))
+            onSpeakers(Speakers.timeline(micLv, scan.levels, zone, replace != null))
+        } catch (e: Exception) {
+            RecLog.d(c, "無法分辨說話的人：${e.message}")
         }
         java.io.RandomAccessFile(out, "rw").use { raf ->
             far.inputStream().buffered().use { ins ->

@@ -24,6 +24,8 @@ import kotlin.math.sin
 object FarVoice {
     const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
     const val FILE = "far.pcm"
+    /** 什麼時候在用耳機：每行「第幾格（10 毫秒） 1或0」 */
+    const val ZONE = "far.zone"
 
     enum class State { NOT_INSTALLED, NOT_RUNNING, NO_PERMISSION, OFF, CONNECTING, FAILED, READY }
 
@@ -205,19 +207,23 @@ object FarVoice {
             val b = ByteArray(s.size * 2)
             val zero = ByteArray(8192)
             var written = 0L
+            var zone: Boolean? = null
+            val zoneFile = File(file.parentFile, ZONE)
             try {
                 FileOutputStream(file).use { out ->
                     while (on) {
                         val n = FarDsp.readShorts(ins, s)
                         if (n == 0) break
-                        if (reset) { reset = false; out.channel.truncate(0); out.channel.position(0); written = 0; peak = 0 }
+                        if (reset) { reset = false; out.channel.truncate(0); out.channel.position(0); written = 0; peak = 0; zone = null; zoneFile.delete() }
                         val ahead = written - position() * perMs
                         if (ahead > 300 * perMs) continue              // 太快：略過
                         if (ahead < -300 * perMs) {                    // 落後：補靜音對齊
                             var pad = (-ahead - 40 * perMs) * 2
                             while (pad > 0) { val k = minOf(pad, zero.size.toLong()).toInt(); out.write(zero, 0, k); pad -= k; written += k / 2 }
                         }
-                        if (headset()) {
+                        val hs = headset()
+                        if (hs != zone) { zone = hs; zoneFile.appendText("${written / (perMs * 10)} ${if (hs) 1 else 0}\n") }
+                        if (hs) {
                             for (i in 0 until n) {
                                 val v = s[i].toInt()
                                 if (abs(v) > peak) peak = abs(v)

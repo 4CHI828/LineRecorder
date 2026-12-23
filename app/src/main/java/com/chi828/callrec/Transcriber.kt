@@ -49,6 +49,14 @@ object Transcriber {
 
     fun delete(c: Context, id: Long) { fileOf(c, id).delete(); version++ }
 
+    /** 錄音刪掉時：逐字稿和說話的人一起清 */
+    fun clear(c: Context, id: Long) { delete(c, id); speakerFile(c, id).delete() }
+
+    // 說話的人（見 Speakers）
+    private fun speakerFile(c: Context, id: Long) = File(File(c.filesDir, "speakers").apply { mkdirs() }, "$id.txt")
+    fun speakers(c: Context, id: Long): String? = speakerFile(c, id).takeIf { it.exists() }?.readText()?.takeIf { it.isNotEmpty() }
+    fun setSpeakers(c: Context, id: Long, t: String) { try { speakerFile(c, id).writeText(t) } catch (_: Exception) {} }
+
     fun supported() = Build.VERSION.SDK_INT >= 33
 
     // ───────────── 介面 ─────────────
@@ -89,17 +97,28 @@ object Transcriber {
     }
 
     fun start(a: Activity, rec: Storage.Rec, onDone: () -> Unit) {
-        if (!supported()) {
-            AlertDialog.Builder(a).setMessage("語音轉文字需要 Android 13 以上。").setPositiveButton("知道了", null).show()
-            return
+        Asr.refresh(a)
+        when (Asr.state) {
+            Asr.State.READY -> run(a, rec, true, onDone)
+            Asr.State.NONE -> Asr.askDownload(a) { startBuiltIn(a, rec, onDone) }
+            else -> AlertDialog.Builder(a).setTitle("離線語音模型${Asr.text(a)}")
+                .setMessage("裝好之後再按一次「轉文字」就會使用。也可以先用手機內建的辨識。")
+                .setPositiveButton("等下載完", null)
+                .setNeutralButton("先用手機內建的") { _, _ -> startBuiltIn(a, rec, onDone) }.show()
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(a) &&
-            !(SpeechRecognizer.isOnDeviceRecognitionAvailable(a))) {
-            AlertDialog.Builder(a)
-                .setMessage("這支手機找不到語音辨識服務。可以到「設定 → 應用程式」確認「Google」或「語音服務」App 有沒有開啟。")
-                .setPositiveButton("知道了", null).show()
-            return
+    }
+
+    private fun startBuiltIn(a: Activity, rec: Storage.Rec, onDone: () -> Unit) {
+        val msg = when {
+            !supported() -> "手機內建的語音轉文字需要 Android 13 以上，請改用離線模型。"
+            !SpeechRecognizer.isRecognitionAvailable(a) && !SpeechRecognizer.isOnDeviceRecognitionAvailable(a) ->
+                "這支手機找不到語音辨識服務，請改用離線模型。"
+            else -> null
         }
+        if (msg != null) AlertDialog.Builder(a).setMessage(msg).setPositiveButton("知道了", null).show() else run(a, rec, false, onDone)
+    }
+
+    private fun run(a: Activity, rec: Storage.Rec, offline: Boolean, onDone: () -> Unit) {
         val pad = (20 * a.resources.displayMetrics.density).toInt()
         val status = TextView(a).apply { text = "準備中…"; textSize = 15f; setTextColor(Ui.text(a)) }
         val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
@@ -110,7 +129,7 @@ object Transcriber {
             setPadding(pad, pad / 2, pad, 0)
             addView(status); addView(bar); addView(time); addView(preview)
         }
-        val job = Job(a.applicationContext, rec)
+        val job = Job(a.applicationContext, rec, offline)
         val dlg = AlertDialog.Builder(a)
             .setTitle("轉成文字（實驗）")
             .setView(box)
@@ -149,7 +168,7 @@ object Transcriber {
      * 有些手機的辨識程式會中途停住不回應，所以每段都有時間限制：先放慢再試一次，還是不行就跳過。
      * 除了準備聲音和餵資料，其他都在主執行緒。
      */
-    private class Job(val c: Context, val rec: Storage.Rec) {
+    private class Job(val c: Context, val rec: Storage.Rec, val offline: Boolean) {
         private val main = Handler(Looper.getMainLooper())
         var onUpdate: () -> Unit = {}
         var onFinish: (String, String?) -> Unit = { _, _ -> }
@@ -163,6 +182,7 @@ object Transcriber {
         private var parts: List<SpeechPrep.Part> = emptyList()
         private var gains = FloatArray(0)
         private var levels = FloatArray(0)    // 放大後的音量
+        private var who: String? = null       // 每 0.1 秒是誰在講話
         private var raw = FloatArray(0)       // 原始音量
         private var retriedEmpty = -1         // 哪一段因為沒有結果重試過
         private var gaps = 0                  // 有人說話但沒有辨識出來的段數
@@ -193,7 +213,7 @@ object Transcriber {
             val used = "已經 ${fmtDur(elapsed())}"
             if (speechBegan == 0L) return used
             val did = doneMs + fedMs
-            if (did < 8000) return "$used · 計算剩餘時間中…"
+            if (did < (if (offline) 3000 else 8000)) return "$used · 計算剩餘時間中…"
             val left = (System.currentTimeMillis() - speechBegan) * (totalMs - did).coerceAtLeast(0) / did
             return "$used · 大約還要 ${fmtDur(left + 1000)}"
         }
@@ -207,7 +227,7 @@ object Transcriber {
                     fraction = ((doneMs + fedMs).toFloat() / totalMs).coerceIn(0f, 1f)
                     status = "第 ${minOf(index + 1, parts.size)}／${parts.size} 段（$engine）" + (if (second) " · 補漏掉的" else "") + if (skipped > 0) " · 跳過 $skipped 段" else ""
                     // 12 秒完全沒動靜：當作卡住
-                    if (System.currentTimeMillis() - lastSign > 12_000) partFailed("沒有回應")
+                    if (!offline && System.currentTimeMillis() - lastSign > 12_000) partFailed("沒有回應")
                 }
                 if (!over) { onUpdate(); main.postDelayed(this, 500) }
             }
@@ -218,6 +238,7 @@ object Transcriber {
             Thread {
                 try {
                     prepare()
+                    if (offline) { runOffline(); return@Thread }
                     main.post {
                         if (over) return@post
                         if (parts.none { it.speech }) { finish("這段錄音沒有聲音，沒辦法轉成文字。"); return@post }
@@ -245,7 +266,49 @@ object Transcriber {
             levels = FloatArray(lv.size) { lv[it] * gains.getOrElse(it) { 1f } }
             raw = lv
             parts = SpeechPrep.sentences(levels, raw)
+            who = speakers(c, rec.id)
+            who?.let { parts = Speakers.split(parts, it) }
+            if (offline) level()
             totalMs = parts.filter { it.speech }.sumOf { it.ms }.coerceAtLeast(1)
+        }
+
+        /** 把暫存檔換成放大過的（小聲的一方拉高） */
+        private fun level() {
+            val out = File(pcm.path + ".lv")
+            val ap = Leveler.Applier(SpeechPrep.RATE, gains)
+            val s = ShortArray(8192)
+            pcm.inputStream().buffered(65536).use { i -> out.outputStream().buffered(65536).use { o ->
+                while (true) { val n = FarDsp.readShorts(i, s); if (n == 0) break; ap.apply(s, n); o.write(bytes(s, n)) }
+            } }
+            if (!out.renameTo(pcm)) throw IllegalStateException("無法寫入暫存檔")
+        }
+
+        /** 離線模型：在背景一句一句轉，跟辨識程序要結果 */
+        private fun runOffline() {
+            if (parts.isEmpty()) { main.post { finish("這段錄音沒有聲音，沒辦法轉成文字。") }; return }
+            main.post { engine = "離線模型"; status = "載入模型…"; fraction = 0f }
+            val client = Asr.Client(c)
+            try {
+                client.load()
+                main.post { speechBegan = System.currentTimeMillis() }
+                val perBlock = SpeechPrep.RATE / 100
+                for ((i, p) in parts.withIndex()) {
+                    if (over) return
+                    val t = client.decode(pcm, p.from.toLong() * perBlock, (p.to - p.from) * perBlock)
+                    main.post {
+                        if (over) return@post
+                        // 只有標點符號：雜音，不算
+                        if (t.any { it.isLetterOrDigit() }) put(p, t)
+                        doneMs += p.ms
+                        index = i + 1
+                    }
+                }
+                main.post { finish(null) }
+            } catch (e: Exception) {
+                main.post { finish("離線模型出錯：${e.message}") }
+            } finally {
+                client.close()
+            }
         }
 
         private fun bytes(s: ShortArray, n: Int) = ByteArray(n * 2).also { b ->
@@ -401,10 +464,21 @@ object Transcriber {
             readFd = null
         }
 
+        /** 記下一句，知道是誰講的就標出來 */
+        private fun put(p: SpeechPrep.Part, text: String) {
+            // 電話開頭的「喂」常被寫成「餵」
+            val t = text.replace(Regex("餵{2,}")) { "喂".repeat(it.value.length) }.replace(Regex("^餵(?=[，。,？?！! ]|$)"), "喂")
+            texts[p.startMs] = when (who?.let { Speakers.who(it, p.startMs, p.startMs + p.ms) }) {
+                Speakers.ME -> "我：$t"
+                Speakers.OTHER -> "${RecName.person(rec.name) ?: "對方"}：$t"
+                else -> t
+            }
+        }
+
         /** 把這一段目前的文字存起來 */
         private fun keep() {
             val t = (heard.toString() + (if (heard.isNotEmpty() && partial.isNotEmpty()) "，" else "") + partial).trim()
-            if (t.isNotEmpty()) texts[parts[index].startMs] = t
+            if (t.isNotEmpty()) put(parts[index], t)
             heard.setLength(0)
             partial = ""
         }
@@ -471,8 +545,6 @@ object Transcriber {
             over = true
             close()
             Thread { pcm.delete() }.start()
-            // 電話開頭的「喂」常被寫成「餵」
-            texts.entries.forEach { e -> e.setValue(e.value.replace(Regex("餵{2,}")) { "喂".repeat(it.value.length) }.replace(Regex("^餵(?=[，。,？?！! ]|$)"), "喂")) }
             val body = texts.entries.joinToString("\n") { "[${fmtDur(it.key)}] ${it.value}" }
             val note = listOfNotNull(
                 if (!complete) "只轉了前面一部分" else null, if (skipped + gaps > 0) "有 ${skipped + gaps} 段聽不出內容" else null

@@ -58,6 +58,10 @@ object Prefs {
     fun recordUnknown(c: Context) = sp(c).getBoolean("recordUnknown", true)
     fun setRecordUnknown(c: Context, v: Boolean) = sp(c).edit().putBoolean("recordUnknown", v).apply()
 
+    /** 正在下載的離線語音模型（DownloadManager 的編號），-1 = 沒有 */
+    fun asrDownload(c: Context) = sp(c).getLong("asrDownload", -1L)
+    fun setAsrDownload(c: Context, v: Long) = sp(c).edit().putLong("asrDownload", v).apply()
+
     /** 用耳機通話時透過 Shizuku 錄對方聲音（實驗） */
     fun farVoice(c: Context) = sp(c).getBoolean("farVoice", false)
     fun setFarVoice(c: Context, v: Boolean) = sp(c).edit().putBoolean("farVoice", v).apply()
@@ -563,7 +567,7 @@ object Storage {
         for (r in list(c)) {
             if (r.dateSec >= cutoff || Meta.starred(c, r.id)) continue
             try {
-                if (c.contentResolver.delete(r.uri, null, null) > 0) { n++; Meta.clear(c, r.id); Transcriber.delete(c, r.id) }
+                if (c.contentResolver.delete(r.uri, null, null) > 0) { n++; Meta.clear(c, r.id); Transcriber.clear(c, r.id) }
             } catch (_: Exception) {
             }
         }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.chi828.callrec"
         minSdk = 31
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.3.12"
+        versionCode = 24
+        versionName = "1.3.13"
     }
 
     // 簽章金鑰不放在 repo 裡：GitHub Actions 從 Secrets 還原 app/chi828-release.jks，密碼放在 KS_PASS
@@ -40,6 +40,9 @@ android {
 
     buildFeatures { buildConfig = true }
 
+    // 語音引擎壓縮後放進 APK，下載比較小
+    packaging { jniLibs { useLegacyPackaging = true } }
+
     lint {
         checkReleaseBuilds = false
         abortOnError = false
@@ -53,6 +56,8 @@ android {
 }
 
 dependencies {
+    // 離線語音辨識引擎（sherpa-onnx 2.0.4，只放 arm64；.so 在 src/main/jniLibs）
+    implementation(files("libs/sherpa-onnx-2.0.4.jar"))
     // 耳機通話錄對方聲音（實驗）用
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

@@ -510,6 +510,10 @@ class RecordingsActivity : BaseActivity() {
         Toast.makeText(this, "截取中…", Toast.LENGTH_SHORT).show()
         Thread {
             val out = Media.clip(ctx, rec.uri, startMs, endMs, name)
+            if (out != null) Transcriber.speakers(ctx, rec.id)?.let { t ->
+                val a = (startMs / 100).toInt().coerceIn(0, t.length)
+                Transcriber.setSpeakers(ctx, android.content.ContentUris.parseId(out), t.substring(a, (endMs / 100).toInt().coerceIn(a, t.length)))
+            }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (out == null) {
@@ -585,6 +589,7 @@ class RecordingsActivity : BaseActivity() {
                 val id = android.content.ContentUris.parseId(out)
                 Meta.setMarks(ctx, id, Meta.marks(ctx, rec.id))
                 Meta.setTags(ctx, id, Meta.tags(ctx, rec.id))
+                Transcriber.speakers(ctx, rec.id)?.let { Transcriber.setSpeakers(ctx, id, it) }
             } catch (_: Exception) {
             }
             runOnUiThread {
@@ -719,7 +724,7 @@ class RecordingsActivity : BaseActivity() {
         try {
             contentResolver.delete(rec.uri, null, null)
             Meta.clear(this, rec.id)
-            Transcriber.delete(this, rec.id)
+            Transcriber.clear(this, rec.id)
             WidgetProvider.refresh(this)
             reload()
         } catch (_: SecurityException) {
@@ -874,7 +879,7 @@ class RecordingsActivity : BaseActivity() {
                     try {
                         contentResolver.delete(r.uri, null, null)
                         Meta.clear(this, r.id)
-                        Transcriber.delete(this, r.id)
+                        Transcriber.clear(this, r.id)
                     } catch (_: SecurityException) {
                         notMine += r.uri
                     }
