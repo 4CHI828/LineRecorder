@@ -238,7 +238,7 @@ class RecorderAccessibilityService : AccessibilityService() {
             val small = box.width().toLong() * box.height() < sw.toLong() * sh * 12 / 100
             val button = parentButton || node.className?.contains("Button") == true || (node.isClickable && small)
             node.contentDescription?.toString()?.let { if (it.length <= 20) descs += it }
-            val t = node.text?.toString()?.trim()
+            val t = node.text?.toString()?.let { CallNames.clean(it) }
             if (!t.isNullOrEmpty() && node.isVisibleToUser && seen.none { it.text == t && it.inButton == button })
                 seen += CallNames.Seen(t, box.height().toFloat() / sh, (box.top - screen.top).toFloat() / sh, button)
             for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it to button) }

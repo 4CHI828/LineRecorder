@@ -478,14 +478,14 @@ object CallState {
         val ex = n.extras ?: return null
         val person = try {
             @Suppress("DEPRECATION")
-            ex.getParcelable<android.app.Person>(Notification.EXTRA_CALL_PERSON)?.name?.toString()?.trim()
+            ex.getParcelable<android.app.Person>(Notification.EXTRA_CALL_PERSON)?.name?.toString()?.let { CallNames.clean(it) }
         } catch (_: Exception) {
             null
         }
         if (isNameLike(person)) return person
         val title = titleOf(n)
         if (isNameLike(title)) return title
-        val text = ex.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+        val text = ex.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.let { CallNames.clean(it) }
         if (text != null && text.length <= 30 && isNameLike(text)) return text
         return null
     }
@@ -508,7 +508,7 @@ object CallState {
     }
 
     fun titleOf(n: Notification): String? =
-        n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.let { CallNames.clean(it) }?.takeIf { it.isNotEmpty() }
 
     fun isCallNotification(n: Notification): Boolean {
         if (n.category == Notification.CATEGORY_MISSED_CALL) return false

@@ -16,11 +16,25 @@ object CallNames {
     )
     /** 整段剛好是這些字才不算人名（名字裡可能出現，不能用「包含」） */
     private val WHOLE = setOf(
-        "更多", "設定", "设置", "聊天", "特效", "取消", "確定", "确定", "完成", "關", "开", "開", "保留", "暫停", "暂停", "選單", "菜单", "效果",
+        "逛逛", "更多", "設定", "设置", "聊天", "特效", "取消", "確定", "确定", "完成", "關", "开", "開", "保留", "暫停", "暂停", "選單", "菜单", "效果",
         "背景", "表情", "貼圖", "人員", "成員", "主畫面", "略過", "知道了", "more", "settings", "chat", "effects", "hold", "end", "mic",
         "cancel", "ok", "done", "back", "menu", "keypad", "people",
     )
     private val TIMER = Regex("^[0-9:：.\\s]+$")
+
+    private val INVISIBLE = Regex("[\\u200B\\u200E\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF\\p{Cntrl}]")
+    private val STACKED = Regex("[\\u0300-\\u036F\\u1AB0-\\u1AFF\\u1DC0-\\u1DFF\\u20D0-\\u20E2\\u20E4-\\u20FF\\uFE20-\\uFE2F]")
+
+    /**
+     * 把名字整理乾淨：有人在名字上疊很多裝飾符號，看起來 5 個字，實際長度超過 40，
+     * 會被當成不是人名，也不適合當檔名。一般的重音字母（é、ế）會保留。
+     */
+    fun clean(s: String): String {
+        val t = java.text.Normalizer.normalize(INVISIBLE.replace(s, ""), java.text.Normalizer.Form.NFC)
+        if (!STACKED.containsMatchIn(t)) return t.trim()
+        val bare = STACKED.replace(java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD), "")
+        return java.text.Normalizer.normalize(bare, java.text.Normalizer.Form.NFC).trim()
+    }
 
     fun isNameLike(s: String?, apps: Collection<String>): Boolean {
         val t = s?.trim() ?: return false
@@ -79,6 +93,6 @@ object CallNames {
         .firstOrNull()?.text
 
     /** v1.3.8 以前會把按鈕文字存成名字的檔案，顯示時當作沒有名字 */
-    private val OLD_MISTAKES = Regex("^(關閉|開啟|关闭|开启)(麥克風|麦克风|鏡頭|镜头|相機|相机)$")
+    private val OLD_MISTAKES = Regex("^(關閉|開啟|关闭|开启)(麥克風|麦克风|鏡頭|镜头|相機|相机)$|^逛逛$")
     fun isOldMistake(label: String) = OLD_MISTAKES.matches(label)
 }
