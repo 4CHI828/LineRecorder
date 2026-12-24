@@ -418,8 +418,7 @@ class PlayerBar(
     private fun onText() {
         val r = PlayerHub.rec ?: return
         val done = { act.onTranscriptChanged(); refresh() }
-        val text = Transcriber.get(act, r.id)
-        if (text != null) { Transcriber.showDialog(act, r, text, done); return }
+        if (Transcriber.has(act, r.id)) { Transcriber.open(act, r); return }
         if (PlayerHub.isPlaying) PlayerHub.toggle()
         Transcriber.start(act, r, done)
     }

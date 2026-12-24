@@ -154,6 +154,8 @@ class RecorderAccessibilityService : AccessibilityService() {
         h.post(watchdog)
         Notifier.hideAlert(this)
         WatchdogJob.schedule(this)
+        // 剛開機：等 Shizuku 有時間自己啟動，還是沒有就提醒
+        h.postDelayed({ if (Prefs.enabled(this)) FarVoice.remindAfterBoot(this) }, 90_000)
         RecTileService.refresh(this)
         WidgetProvider.refresh(this)
         RecLog.i(this, "無障礙服務已啟動（v${BuildConfig.VERSION_NAME}）")
@@ -757,7 +759,7 @@ class RecorderAccessibilityService : AccessibilityService() {
                     // 普通電話一律以通話紀錄為準：等紀錄寫好後，用聯絡人名稱或號碼改檔名
                     fixPhoneName(ctx, uri, ses.stamp, ses.startMs, ms, caller)
                 } else if (Prefs.doneNotify(ctx)) {
-                    Notifier.showDone(ctx, "$whoText · ${fmtDur(ms)}", uri)
+                    Notifier.showDone(ctx, "$whoText · ${fmtDur(ms)}", uri, unnamed = caller == null && !manual)
                 }
                 Storage.cleanup(ctx)
                 Vault.saved++
@@ -801,7 +803,7 @@ class RecorderAccessibilityService : AccessibilityService() {
                         RecLog.i(ctx, "⚠ 電話錄音改名失敗：${e.message}")
                     }
                 }
-                if (Prefs.doneNotify(ctx)) Notifier.showDone(ctx, "${appWho(CallState.PHONE, who ?: known)} · ${fmtDur(dur)}", uri)
+                if (Prefs.doneNotify(ctx)) Notifier.showDone(ctx, "${appWho(CallState.PHONE, who ?: known)} · ${fmtDur(dur)}", uri, unnamed = who == null && known == null)
             }
         }.start()
     }

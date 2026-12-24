@@ -2,8 +2,6 @@ package com.chi828.callrec
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
@@ -16,7 +14,6 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.widget.ProgressBar
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.LinearLayout
@@ -61,39 +58,20 @@ object Transcriber {
 
     // ───────────── 介面 ─────────────
 
-    fun showDialog(a: Activity, rec: Storage.Rec, text: String, onChanged: () -> Unit) {
-        val tv = TextView(a).apply {
-            this.text = text
-            textSize = 15f
-            setTextIsSelectable(true)
-            setTextColor(Ui.text(a))
-            val p = (16 * a.resources.displayMetrics.density).toInt()
-            setPadding(p, p / 2, p, p / 2)
-        }
-        val scroll = ScrollView(a).apply { addView(tv) }
-        AlertDialog.Builder(a)
-            .setTitle("逐字稿 · ${RecInfo.callerOf(rec.name)}")
-            .setView(scroll)
-            .setPositiveButton("複製") { _, _ ->
-                (a.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                    .setPrimaryClip(ClipData.newPlainText("逐字稿", text))
-                Toast.makeText(a, "已複製", Toast.LENGTH_SHORT).show()
-            }
-            .setNeutralButton("更多") { _, _ ->
-                val items = arrayOf("分享文字", "重新轉換", "刪除逐字稿")
-                AlertDialog.Builder(a).setItems(items) { _, w ->
-                    when (w) {
-                        0 -> a.startActivity(Intent.createChooser(
-                            Intent(Intent.ACTION_SEND).setType("text/plain")
-                                .putExtra(Intent.EXTRA_SUBJECT, "逐字稿 · ${RecInfo.callerOf(rec.name)}")
-                                .putExtra(Intent.EXTRA_TEXT, text), "分享逐字稿"))
-                        1 -> start(a, rec, onChanged)
-                        2 -> { delete(a, rec.id); onChanged() }
-                    }
-                }.show()
-            }
-            .setNegativeButton("關閉", null)
-            .show()
+    /** 打開逐字稿；已經在看這一份就不用再開 */
+    fun open(a: Activity, rec: Storage.Rec) {
+        if (a is TranscriptActivity && a.rec.id == rec.id) return
+        TranscriptActivity.open(a, rec)
+    }
+
+    /** 存下修改過的逐字稿 */
+    fun save(c: Context, id: Long, text: String): Boolean = try {
+        val f = fileOf(c, id)
+        val tmp = File(f.path + ".tmp")
+        tmp.writeText(text)
+        tmp.renameTo(f).also { version++ }
+    } catch (_: Exception) {
+        false
     }
 
     fun start(a: Activity, rec: Storage.Rec, onDone: () -> Unit) {
@@ -154,7 +132,7 @@ object Transcriber {
                 RecLog.i(a, "逐字稿完成：${RecInfo.callerOf(rec.name)}（${text.length} 字，${job.engine}，花了 ${fmtDur(job.elapsed())}）")
             } else if (error != null) RecLog.i(a, "⚠ 轉成文字失敗（${job.engine}）：$error")
             if (!a.isFinishing && !a.isDestroyed) when {
-                text.isNotBlank() -> { onDone(); showDialog(a, rec, text, onDone) }
+                text.isNotBlank() -> { onDone(); open(a, rec) }
                 error != null -> AlertDialog.Builder(a).setTitle("沒辦法轉成文字").setMessage(error)
                     .setPositiveButton("知道了", null).show()
                 else -> Toast.makeText(a, "已停止", Toast.LENGTH_SHORT).show()

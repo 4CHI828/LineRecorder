@@ -8,7 +8,7 @@ import org.json.JSONObject
  * 星號和備註以「檔名」對應，錄音檔一起搬到新手機就能對回去。
  */
 object Backup {
-    private val SKIP = setOf("asrDownload", "lastAlert", "unknownStreak", "asked")
+    private val SKIP = setOf("asrDownload", "lastAlert", "unknownStreak", "asked", "remindedBoot")
 
     /** 要在背景執行緒呼叫 */
     fun export(c: Context): String {

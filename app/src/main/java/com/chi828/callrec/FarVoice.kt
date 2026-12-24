@@ -56,7 +56,7 @@ object FarVoice {
     fun init(c: Context) {
         app = c.applicationContext
         try {
-            Shizuku.addBinderReceivedListenerSticky { connect(); changed() }
+            Shizuku.addBinderReceivedListenerSticky { Notifier.hideShizuku(c); connect(); changed() }
             Shizuku.addBinderDeadListener {
                 if (Prefs.farVoice(c)) RecLog.i(c, "⚠ Shizuku 停止了，用耳機時只會錄到自己")
                 binder = null; armed = false; binding = false
@@ -80,6 +80,17 @@ object FarVoice {
         ready -> State.READY
         error != null -> State.FAILED
         else -> State.CONNECTING
+    }
+
+    /** 每次開機最多提醒一次：開了耳機錄音功能，但 Shizuku 還沒啟動 */
+    fun remindAfterBoot(c: Context) {
+        if (!Prefs.farVoice(c)) return
+        if (state(c) != State.NOT_RUNNING) return
+        val boot = try { android.provider.Settings.Global.getInt(c.contentResolver, android.provider.Settings.Global.BOOT_COUNT) } catch (_: Exception) { return }
+        if (boot == Prefs.remindedBoot(c)) return
+        Prefs.setRemindedBoot(c, boot)
+        RecLog.i(c, "⚠ Shizuku 還沒啟動，已跳通知提醒")
+        Notifier.showShizuku(c)
     }
 
     private fun installed(c: Context) = try { c.packageManager.getPackageInfo(SHIZUKU_PKG, 0); true } catch (_: Exception) { false }

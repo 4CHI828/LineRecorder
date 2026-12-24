@@ -37,6 +37,8 @@ class RecordingsActivity : BaseActivity() {
 
     companion object {
         const val EXTRA_PLAY = "play"
+        const val EXTRA_NAME = "name"          // 要補名字的錄音
+        const val EXTRA_NID = "nid"            // 按完要收掉的通知
         private const val STARRED = "★"
     }
 
@@ -58,6 +60,7 @@ class RecordingsActivity : BaseActivity() {
     private var rows: List<Any> = emptyList()   // String = 日期標題，Storage.Rec = 錄音
     private var pendingPlay: String? = null
     private var pendingRename: Pair<Uri, String>? = null
+    private var pendingName: String? = null
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.TAIWAN)
     private val dayFmt = SimpleDateFormat("M月d日（E）", Locale.TAIWAN)
     private var lastPlayKey = ""
@@ -150,12 +153,20 @@ class RecordingsActivity : BaseActivity() {
         }
         root.addView(listView)
         setPage(root, fullPlayer = true) { rec -> clipDialog(rec) }
-        pendingPlay = intent?.getStringExtra(EXTRA_PLAY)
+        // 轉螢幕或改字體大小會重建畫面，已經處理過的不要再跳出來
+        if (savedInstanceState == null) takeIntent(intent)
+    }
+
+    private fun takeIntent(i: Intent?) {
+        pendingPlay = i?.getStringExtra(EXTRA_PLAY)
+        pendingName = i?.getStringExtra(EXTRA_NAME)
+        val nid = i?.getIntExtra(EXTRA_NID, 0) ?: 0
+        if (nid != 0) getSystemService(android.app.NotificationManager::class.java).cancel(nid)
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        pendingPlay = intent?.getStringExtra(EXTRA_PLAY)
+        takeIntent(intent)
     }
 
     override fun onResume() {
@@ -407,6 +418,11 @@ class RecordingsActivity : BaseActivity() {
                     pendingPlay = null
                     list.firstOrNull { it.uri.toString() == pp }?.let { if (!PlayerHub.isCurrent(it.uri)) PlayerHub.play(this, it, titleOf(it)) }
                 }
+                val pn = pendingName
+                if (pn != null) {
+                    pendingName = null
+                    list.firstOrNull { it.uri.toString() == pn }?.let { pickName(it) }
+                }
             }
         }.start()
     }
@@ -551,6 +567,7 @@ class RecordingsActivity : BaseActivity() {
             "分享" to { share(rec) },
             "開啟檔案位置" to { openFolder() },
         )
+        if (person == null) items.add(0, "補上對方名字" to { pickName(rec) })
         if (person != null) {
             items.add(0, "查看與「$person」的所有通話" to { openContact(person) })
             items += "以後不錄「$person」" to { excludeContact(person) }
@@ -638,28 +655,42 @@ class RecordingsActivity : BaseActivity() {
     private fun renameDialog(rec: Storage.Rec) {
         val caller = RecInfo.callerOf(rec.name)
         val init = if (caller.endsWith(" 通話") || caller == RecorderAccessibilityService.MANUAL_LABEL) "" else caller
-        textDialog("對方名字", init, "輸入名字", false) { newCaller ->
-            if (newCaller.isEmpty()) return@textDialog
-            val base = rec.name.removeSuffix(".m4a")
-            val prefix = base.substringBefore('_')
-            val stamp = stampOf(rec)
-            val newName = Storage.safe(listOf(prefix, newCaller.replace('_', ' ').take(40), stamp).joinToString("_")) + ".m4a"
-            try {
-                Storage.rename(this, rec.uri, newName)
-                reload()
-            } catch (_: SecurityException) {
-                // 不是這個 App 錄的檔案，要請系統同意修改
-                try {
-                    pendingRename = rec.uri to newName
-                    val pi = MediaStore.createWriteRequest(contentResolver, listOf(rec.uri))
-                    startIntentSenderForResult(pi.intentSender, 8, null, 0, 0, 0)
-                } catch (e2: Exception) {
-                    pendingRename = null
-                    Toast.makeText(this, "無法改名：${e2.message}", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                Toast.makeText(this, "無法改名：${e.message}", Toast.LENGTH_SHORT).show()
+        textDialog("對方名字", init, "輸入名字", false) { if (it.isNotEmpty()) setName(rec, it) }
+    }
+
+    /** 補名字：從以前錄過的人裡面選，常通話的排前面；同一個通話軟體的優先 */
+    private fun pickName(rec: Storage.Rec) {
+        val app = RecInfo.appOf(rec.name)
+        val names = RecName.frequent(all.map { it.name }, RecName.prefix(rec.name)).take(30)
+        if (names.isEmpty()) { renameDialog(rec); return }
+        val time = SimpleDateFormat("M月d日 HH:mm", Locale.TAIWAN).format(Date(rec.dateSec * 1000))
+        AlertDialog.Builder(this).setTitle("$app $time 是跟誰？")
+            .setItems((listOf("輸入其他名字…") + names).toTypedArray()) { _, w ->
+                if (w == 0) renameDialog(rec) else setName(rec, names[w - 1])
             }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun setName(rec: Storage.Rec, newCaller: String) {
+        val base = rec.name.removeSuffix(".m4a")
+        val prefix = base.substringBefore('_')
+        val stamp = stampOf(rec)
+        val newName = Storage.safe(listOf(prefix, newCaller.take(40), stamp).joinToString("_")) + ".m4a"
+        try {
+            Storage.rename(this, rec.uri, newName)
+            reload()
+        } catch (_: SecurityException) {
+            // 不是這個 App 錄的檔案，要請系統同意修改
+            try {
+                pendingRename = rec.uri to newName
+                val pi = MediaStore.createWriteRequest(contentResolver, listOf(rec.uri))
+                startIntentSenderForResult(pi.intentSender, 8, null, 0, 0, 0)
+            } catch (e2: Exception) {
+                pendingRename = null
+                Toast.makeText(this, "無法改名：${e2.message}", Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "無法改名：${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -713,7 +744,7 @@ class RecordingsActivity : BaseActivity() {
 
     private fun confirmDelete(rec: Storage.Rec) {
         AlertDialog.Builder(this)
-            .setMessage("確定刪除「${RecInfo.callerOf(rec.name)}」這通錄音？刪除後無法復原。")
+            .setMessage("確定刪除「${RecInfo.callerOf(rec.name)}」這通錄音？會先放到回收桶，30 天內可以還原。")
             .setPositiveButton("刪除") { _, _ -> delete(rec) }
             .setNegativeButton("取消", null)
             .show()
@@ -722,15 +753,15 @@ class RecordingsActivity : BaseActivity() {
     private fun delete(rec: Storage.Rec) {
         if (PlayerHub.isCurrent(rec.uri)) PlayerHub.stop()
         try {
-            contentResolver.delete(rec.uri, null, null)
-            Meta.clear(this, rec.id)
-            Transcriber.clear(this, rec.id)
+            if (!Trash.put(this, rec.uri)) { Toast.makeText(this, "刪除失敗", Toast.LENGTH_SHORT).show(); return }
+            Toast.makeText(this, "已移到回收桶（設定 → 工具 → 回收桶）", Toast.LENGTH_SHORT).show()
             WidgetProvider.refresh(this)
             reload()
         } catch (_: SecurityException) {
             // 重新安裝前錄的檔案不屬於這個 App，要請系統確認
             try {
-                val pi = MediaStore.createDeleteRequest(contentResolver, listOf(rec.uri))
+                Trash.remember(this, rec.uri)
+                val pi = MediaStore.createTrashRequest(contentResolver, listOf(rec.uri), true)
                 startIntentSenderForResult(pi.intentSender, 7, null, 0, 0, 0)
             } catch (e2: Exception) {
                 Toast.makeText(this, "無法刪除：${e2.message}", Toast.LENGTH_SHORT).show()
@@ -871,27 +902,28 @@ class RecordingsActivity : BaseActivity() {
     private fun deleteMany(recs: List<Storage.Rec>) {
         if (recs.isEmpty()) return
         AlertDialog.Builder(this)
-            .setMessage("確定刪除這 ${recs.size} 通錄音？刪除後無法復原。")
+            .setMessage("確定刪除這 ${recs.size} 通錄音？會先放到回收桶，30 天內可以還原。")
             .setPositiveButton("刪除") { _, _ ->
                 val notMine = ArrayList<Uri>()
+                var done = 0
                 for (r in recs) {
                     if (PlayerHub.isCurrent(r.uri)) PlayerHub.stop()
                     try {
-                        contentResolver.delete(r.uri, null, null)
-                        Meta.clear(this, r.id)
-                        Transcriber.clear(this, r.id)
+                        if (Trash.put(this, r.uri)) done++
                     } catch (_: SecurityException) {
                         notMine += r.uri
                     }
                 }
                 if (notMine.isNotEmpty()) {
                     try {
-                        val pi = MediaStore.createDeleteRequest(contentResolver, notMine)
+                        notMine.forEach { Trash.remember(this, it) }
+                        val pi = MediaStore.createTrashRequest(contentResolver, notMine, true)
                         startIntentSenderForResult(pi.intentSender, 7, null, 0, 0, 0)
                     } catch (_: Exception) {
                     }
                 }
-                RecLog.i(this, "刪除了 ${recs.size} 通錄音")
+                RecLog.i(this, "把 $done 通錄音移到回收桶")
+                if (done > 0) Toast.makeText(this, "已把 $done 通移到回收桶（設定 → 工具 → 回收桶）", Toast.LENGTH_SHORT).show()
                 selected.clear()
                 updateSelectBar()
                 WidgetProvider.refresh(this)
@@ -911,10 +943,7 @@ class RecordingsActivity : BaseActivity() {
 
     private fun transcribe(rec: Storage.Rec) {
         val text = transcripts[rec.id]
-        if (text != null) {
-            Transcriber.showDialog(this, rec, text) { reload() }
-            return
-        }
+        if (text != null) { Transcriber.open(this, rec); return }
         Transcriber.start(this, rec) { reload() }
     }
 }

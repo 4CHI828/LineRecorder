@@ -24,6 +24,13 @@ object RecName {
         return if (CallNames.isOldMistake(l)) "" else l
     }
 
+    /** 錄過的人，次數多的在前面；同一個通話軟體（檔名開頭）的人優先 */
+    fun frequent(files: List<String>, app: String): List<String> = files
+        .mapNotNull { f -> person(f)?.let { it to (prefix(f) == app) } }
+        .groupBy { it.first }.entries
+        .sortedWith(compareByDescending<Map.Entry<String, List<Pair<String, Boolean>>>> { e -> e.value.any { it.second } }.thenByDescending { it.value.size })
+        .map { it.key }
+
     /** 真正的對方名字，去掉片段、放大的標示；沒有名字回傳 null */
     fun person(file: String): String? {
         val n = label(file).substringBefore("（片段").substringBefore("（放大）").trim()

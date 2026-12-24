@@ -169,6 +169,9 @@ object Prefs {
 
     /** 上次跳「服務沒執行」提醒的時間（避免一直跳） */
     fun lastAlert(c: Context) = sp(c).getLong("lastAlert", 0L)
+    /** 上次提醒啟動 Shizuku 是第幾次開機 */
+    fun remindedBoot(c: Context) = sp(c).getInt("remindedBoot", -1)
+    fun setRemindedBoot(c: Context, v: Int) = sp(c).edit().putInt("remindedBoot", v).apply()
     fun setLastAlert(c: Context, v: Long) = sp(c).edit().putLong("lastAlert", v).apply()
 }
 
@@ -534,7 +537,7 @@ object Storage {
     const val REL = "Recordings/通話錄音/"
     private const val OLD_REL = "Recordings/LINE錄音/"
 
-    data class Rec(val id: Long, val uri: Uri, val name: String, val dateSec: Long, val durationMs: Long, val size: Long)
+    data class Rec(val id: Long, val uri: Uri, val name: String, val dateSec: Long, val durationMs: Long, val size: Long, val expiresSec: Long = 0)
 
     fun safe(s: String): String = s.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), "_").take(80)
 
@@ -553,6 +556,32 @@ object Storage {
             RecLog.i(c, "建立檔案失敗：${e.message}")
             null
         }
+    }
+
+    /** 存文字檔到 Documents/通話錄音（系統不准把文字檔放進 Recordings）；同名時系統會自動加 (1)。失敗回傳 null */
+    fun saveText(c: Context, displayName: String, text: String): Uri? {
+        var uri: Uri? = null
+        return try {
+            val v = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Documents/通話錄音/")
+            }
+            uri = c.contentResolver.insert(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v) ?: error("系統沒有建立檔案")
+            (c.contentResolver.openOutputStream(uri) ?: error("打不開檔案")).use { it.write(text.toByteArray()) }
+            uri
+        } catch (e: Exception) {
+            RecLog.i(c, "⚠ 逐字稿存檔失敗：${e.message}")
+            uri?.let { delete(c, it) }
+            null
+        }
+    }
+
+    /** 實際存成的檔名 */
+    fun nameOf(c: Context, uri: Uri): String? = try {
+        c.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    } catch (_: Exception) {
+        null
     }
 
     /** 讓檔案正式出現在錄音資料夾；改名失敗時用原本的檔名再試一次 */
@@ -583,6 +612,7 @@ object Storage {
 
     /** 刪除超過保留天數、沒加星號的錄音；回傳刪掉幾個（要在背景執行緒呼叫） */
     fun cleanup(c: Context): Int {
+        Trash.prune(c)
         val days = Prefs.keepDays(c)
         if (days <= 0) return 0
         val cutoff = System.currentTimeMillis() / 1000 - days * 86400L
@@ -614,7 +644,16 @@ object Storage {
         }
     }
 
-    fun list(c: Context): List<Rec> {
+    /** 這個錄音還在嗎（回收桶裡的也算）；查不出來回傳 null */
+    fun exists(c: Context, id: Long): Boolean? = try {
+        val b = android.os.Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
+        c.contentResolver.query(android.content.ContentUris.withAppendedId(collection(), id), arrayOf(MediaStore.Audio.Media._ID), b, null)?.use { it.count > 0 }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** 錄音清單；trashed = true 時只列回收桶裡的 */
+    fun list(c: Context, trashed: Boolean = false): List<Rec> {
         val out = mutableListOf<Rec>()
         val proj = arrayOf(
             MediaStore.Audio.Media._ID,
@@ -622,23 +661,29 @@ object Storage {
             MediaStore.Audio.Media.DATE_ADDED,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATE_EXPIRES,
         )
         try {
             c.contentResolver.query(
                 collection(), proj,
-                "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?",
-                arrayOf(REL.trimEnd('/') + "%", OLD_REL.trimEnd('/') + "%"),
-                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+                android.os.Bundle().apply {
+                    putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+                        "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?")
+                    putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(REL.trimEnd('/') + "%", OLD_REL.trimEnd('/') + "%"))
+                    putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.Audio.Media.DATE_ADDED} DESC")
+                    putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, if (trashed) MediaStore.MATCH_ONLY else MediaStore.MATCH_EXCLUDE)
+                }, null
             )?.use { cur ->
                 while (cur.moveToNext()) {
                     val id = cur.getLong(0)
                     out += Rec(
                         id = id,
                         uri = android.content.ContentUris.withAppendedId(collection(), id),
-                        name = cur.getString(1) ?: "",
+                        name = (cur.getString(1) ?: "").replace(Regex("^\\.trashed-\\d+-"), ""),
                         dateSec = cur.getLong(2),
                         durationMs = cur.getLong(3),
                         size = cur.getLong(4),
+                        expiresSec = cur.getLong(5),
                     )
                 }
             }
@@ -696,7 +741,7 @@ object Notifier {
         c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     /** 錄完的通知，點了直接播放 */
-    fun showDone(c: Context, text: String, uri: Uri, title: String = "已錄好") {
+    fun showDone(c: Context, text: String, uri: Uri, title: String = "已錄好", unnamed: Boolean = false) {
         if (!canPost(c)) return
         try {
             val nm = c.getSystemService(NotificationManager::class.java)
@@ -708,10 +753,23 @@ object Notifier {
             val nid = 2000 + (System.currentTimeMillis() % 100000).toInt()
             val n = Notification.Builder(c, "done")
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle(title)
+                .setContentTitle(if (unnamed) "$title，沒有對方名字" else title)
                 .setContentText(text)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
+                .apply {
+                    if (unnamed) {
+                        val ni = Intent(c, RecordingsActivity::class.java)
+                            .putExtra(RecordingsActivity.EXTRA_NAME, uri.toString()).putExtra(RecordingsActivity.EXTRA_NID, nid)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        addAction(
+                            Notification.Action.Builder(
+                                android.graphics.drawable.Icon.createWithResource(c, R.drawable.ic_edit), "補名字",
+                                PendingIntent.getActivity(c, "name$uri".hashCode(), ni, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                            ).build()
+                        )
+                    }
+                }
                 .addAction(
                     Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(c, R.drawable.ic_star), "加星號",
@@ -747,6 +805,30 @@ object Notifier {
             nm.notify(3, n)
         } catch (_: Exception) {
         }
+    }
+
+    /** 重開機後 Shizuku 還沒啟動；點了直接打開 Shizuku */
+    fun showShizuku(c: Context) {
+        if (!canPost(c)) return
+        try {
+            val nm = c.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel("alert", "服務提醒", NotificationManager.IMPORTANCE_HIGH))
+            val open = c.packageManager.getLaunchIntentForPackage(FarVoice.SHIZUKU_PKG) ?: Intent(c, MainActivity::class.java)
+            val text = "用耳機通話會錄不到對方。點這裡打開 Shizuku，按「啟動」"
+            nm.notify(4, Notification.Builder(c, "alert")
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("⚠️ Shizuku 還沒啟動")
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setContentIntent(PendingIntent.getActivity(c, 4, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                .build())
+        } catch (_: Exception) {
+        }
+    }
+
+    fun hideShizuku(c: Context) {
+        try { c.getSystemService(NotificationManager::class.java).cancel(4) } catch (_: Exception) {}
     }
 
     fun hideAlert(c: Context) {

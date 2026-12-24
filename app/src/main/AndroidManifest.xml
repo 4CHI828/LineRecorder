@@ -67,6 +67,8 @@
         </activity>
         <activity android:name=".RecordingsActivity" android:label="錄音" android:exported="false" android:launchMode="singleTop" />
         <activity android:name=".ContactActivity" android:label="聯絡人" android:exported="false" />
+        <activity android:name=".TranscriptActivity" android:label="逐字稿" android:exported="false" />
+        <activity android:name=".TrashActivity" android:label="回收桶" android:exported="false" />
         <activity android:name=".LogActivity" android:label="運作紀錄" android:exported="false" />
         <activity android:name=".StatsActivity" android:label="統計" android:exported="false" />
         <activity android:name=".SettingsActivity" android:label="設定" android:exported="false" />

@@ -51,15 +51,13 @@ class ActionReceiver : BroadcastReceiver() {
             }
             DELETE -> {
                 if (uri != null) {
-                    val id = ContentUris.parseId(uri)
                     if (PlayerHub.isCurrent(uri)) PlayerHub.stop()
-                    Storage.delete(c, uri)
-                    Meta.clear(c, id)
-                    Transcriber.clear(c, id)
+                    val ok = try { Trash.put(c, uri) } catch (_: Exception) { false }
+                    if (!ok) { toast(c, "刪除失敗，請到錄音清單刪除"); return }
                     cancel(c, nid)
-                    RecLog.i(c, "從通知刪除了一通錄音")
+                    RecLog.i(c, "從通知刪除了一通錄音（在回收桶）")
                     WidgetProvider.refresh(c)
-                    toast(c, "已刪除")
+                    toast(c, "已移到回收桶")
                 }
             }
         }

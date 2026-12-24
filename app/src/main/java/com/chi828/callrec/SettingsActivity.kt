@@ -168,6 +168,9 @@ class SettingsActivity : BaseActivity() {
         actionRow(tools, R.drawable.ic_tile, "加到下拉快速設定", "顯示待命狀態，點一下手動開始／停止錄音", { "" }) { addTile() }
         actionRow(tools, R.drawable.ic_widget, "加到桌面小工具", "顯示狀態、今天幾通、最近一通", { "" }) { addWidget() }
         if (BuildConfig.OFFLINE_ASR) actionRow(tools, R.drawable.ic_transcribe, "離線語音模型", "轉成文字用，比手機內建的準，聲音不會傳出去", { Asr.text(this) }) { asrDialog() }
+        actionRow(tools, R.drawable.ic_delete, "回收桶", "刪除的錄音會保留 30 天，可以還原", { "" }) {
+            startActivity(Intent(this, TrashActivity::class.java))
+        }
         actionRow(tools, R.drawable.ic_test, "麥克風測試", "用目前的音源試錄 5 秒", { "" }) { micTest() }
         actionRow(tools, R.drawable.ic_list, "運作紀錄", "查為什麼某通沒錄到",
             { val n = RecLog.todayProblems(this); if (n > 0) "今天 $n 個問題" else "" }) {
