@@ -365,7 +365,9 @@ object RecLog {
 
     private fun parse(line: String): Entry {
         if (line.length > 16 && line[14] == ' ' && line[16] == ' ' && line[15] in LEVELS) {
-            return Entry(line.substring(0, 14), line[15], line.substring(17))
+            val m = line.substring(17)
+            // v1.3.17 以前把短暫中斷也記成問題，改當成細節
+            return Entry(line.substring(0, 14), if (m.startsWith("⚠ 通知監聽中斷")) 'D' else line[15], m)
         }
         if (line.length >= 14) {
             val m = line.substring(14).trim()

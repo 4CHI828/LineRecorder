@@ -49,6 +49,7 @@ class WatchdogJob : JobService() {
 
     private fun check() {
         if (!Prefs.enabled(this)) return
+        LineNotificationListener.ensure(this)
         // 開機 2 分鐘內先不提醒，讓會自動啟動的 Shizuku 有時間
         if (android.os.SystemClock.elapsedRealtime() > 120_000) FarVoice.remindAfterBoot(this)
         if (RecorderAccessibilityService.instance != null) {
