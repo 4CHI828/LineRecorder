@@ -153,6 +153,10 @@ object Prefs {
     fun setTagList(c: Context, list: List<String>) =
         sp(c).edit().putString("tagList", list.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")).apply()
 
+    /** 常錯字，一行一組「錯=對」（見 FixWords） */
+    fun fixWords(c: Context): String = sp(c).getString("fixWords", "") ?: ""
+    fun setFixWords(c: Context, v: String) = sp(c).edit().putString("fixWords", v).apply()
+
     /** 播放時小聲放大 */
     fun boost(c: Context) = sp(c).getBoolean("boost", false)
     fun setBoost(c: Context, v: Boolean) = sp(c).edit().putBoolean("boost", v).apply()

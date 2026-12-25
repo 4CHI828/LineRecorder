@@ -168,6 +168,10 @@ class SettingsActivity : BaseActivity() {
         actionRow(tools, R.drawable.ic_tile, "加到下拉快速設定", "顯示待命狀態，點一下手動開始／停止錄音", { "" }) { addTile() }
         actionRow(tools, R.drawable.ic_widget, "加到桌面小工具", "顯示狀態、今天幾通、最近一通", { "" }) { addWidget() }
         if (BuildConfig.OFFLINE_ASR) actionRow(tools, R.drawable.ic_transcribe, "離線語音模型", "轉成文字用，比手機內建的準，聲音不會傳出去", { Asr.text(this) }) { asrDialog() }
+        actionRow(tools, R.drawable.ic_edit, "常錯字更正", "轉成文字後自動換成對的字，例如人名、公司名",
+            { val n = FixWords.list(this).size; if (n > 0) "$n 組" else "" }) {
+            FixWords.edit(this, "以後轉成文字會自動更正。") { refresh(); FixWords.offerOld(this) }
+        }
         actionRow(tools, R.drawable.ic_delete, "回收桶", "刪除的錄音會保留 30 天，可以還原", { "" }) {
             startActivity(Intent(this, TrashActivity::class.java))
         }
@@ -176,7 +180,7 @@ class SettingsActivity : BaseActivity() {
             { val n = RecLog.todayProblems(this); if (n > 0) "今天 $n 個問題" else "" }) {
             startActivity(Intent(this, LogActivity::class.java))
         }
-        actionRow(tools, R.drawable.ic_backup, "匯出設定", "設定、名單、星號、備註、標籤、書籤存成一個檔案", { "" }) { exportSettings() }
+        actionRow(tools, R.drawable.ic_backup, "匯出設定", "設定、名單、星號、備註、標籤、書籤、逐字稿存成一個檔案", { "" }) { exportSettings() }
         actionRow(tools, R.drawable.ic_restore, "匯入設定", "換機時用", { "" }) { importSettings() }
 
         val about = group("關於")
@@ -569,9 +573,9 @@ class SettingsActivity : BaseActivity() {
             REQ_EXPORT -> Thread {
                 val msg = try {
                     val text = Backup.export(ctx)
-                    ctx.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray()) }
-                    RecLog.i(ctx, "已匯出設定")
-                    "已匯出設定"
+                    (ctx.contentResolver.openOutputStream(uri, "wt") ?: error("打不開檔案")).use { it.write(text.toByteArray()) }
+                    RecLog.i(ctx, "已匯出設定和逐字稿")
+                    "已匯出設定和逐字稿"
                 } catch (e: Exception) {
                     "匯出失敗：${e.message}"
                 }

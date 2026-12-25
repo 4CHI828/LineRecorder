@@ -943,7 +943,12 @@ class RecordingsActivity : BaseActivity() {
 
     private fun transcribe(rec: Storage.Rec) {
         val text = transcripts[rec.id]
-        if (text != null) { Transcriber.open(this, rec); return }
+        if (text != null) {
+            // 正在搜尋的字，打開後直接跳到那一句
+            val q = search.text?.toString()?.trim().orEmpty()
+            Transcriber.open(this, rec, if (q.isNotEmpty() && text.contains(q, ignoreCase = true)) q else "")
+            return
+        }
         Transcriber.start(this, rec) { reload() }
     }
 }

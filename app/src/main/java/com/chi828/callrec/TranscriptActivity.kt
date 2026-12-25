@@ -24,10 +24,11 @@ import java.util.Locale
 class TranscriptActivity : BaseActivity() {
 
     companion object {
-        fun open(a: Activity, r: Storage.Rec) = a.startActivity(
+        fun open(a: Activity, r: Storage.Rec, find: String = "") = a.startActivity(
             Intent(a, TranscriptActivity::class.java)
                 .putExtra("id", r.id).putExtra("uri", r.uri.toString()).putExtra("name", r.name)
                 .putExtra("date", r.dateSec).putExtra("dur", r.durationMs).putExtra("size", r.size)
+                .putExtra("find", find)
         )
     }
 
@@ -38,6 +39,10 @@ class TranscriptActivity : BaseActivity() {
     private var lines: List<TranscriptText.Line> = emptyList()
     private var current = -1
     private lateinit var listView: ListView
+    private lateinit var search: EditText
+    private lateinit var count: TextView
+    private var hits: List<Int> = emptyList()    // 搜尋到的是哪幾行
+    private var hit = 0                          // 現在看第幾個
     private val who get() = RecInfo.callerOf(rec.name)
     private val playerListener: () -> Unit = { highlight() }
 
@@ -62,7 +67,15 @@ class TranscriptActivity : BaseActivity() {
                 setTextColor(if (on) Ui.GREEN else Ui.muted(ctx))
             }
             (row.getChildAt(1) as TextView).apply {
-                text = l.text
+                val q = search.text.toString()
+                val marks = TranscriptText.ranges(l.text, q)
+                text = if (marks.isEmpty()) l.text else android.text.SpannableString(l.text).apply {
+                    val here = hits.getOrNull(hit) == position
+                    for (r in marks) {
+                        setSpan(android.text.style.BackgroundColorSpan(if (here) 0xFFFF9800.toInt() else 0xFFFFE082.toInt()), r.first, r.last + 1, 0)
+                        setSpan(android.text.style.ForegroundColorSpan(android.graphics.Color.BLACK), r.first, r.last + 1, 0)
+                    }
+                }
                 setTextColor(if (l.stamp == null) Ui.muted(ctx) else Ui.text(ctx))
             }
             row.background = if (on) Ui.rounded(ctx, Ui.tint(ctx), 12) else null
@@ -89,6 +102,7 @@ class TranscriptActivity : BaseActivity() {
         add(Ui.button(this, "複製") { copy() })
         add(Ui.button(this, "更多") { more() })
         root.addView(bar)
+        root.addView(searchRow())
         root.addView(Ui.note(this, "點句子從那裡播放・長按修改").apply { setPadding(dp(16), dp(8), dp(16), dp(2)) })
         listView = ListView(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
@@ -101,7 +115,63 @@ class TranscriptActivity : BaseActivity() {
         }
         root.addView(listView)
         setPage(root)
+        // 一打開不要跳出鍵盤
+        root.isFocusableInTouchMode = true
+        root.requestFocus()
         load()
+        if (savedInstanceState == null) intent.getStringExtra("find")?.takeIf { it.isNotEmpty() }?.let { search.setText(it) }
+    }
+
+    private fun searchRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(4), dp(12), 0)
+        }
+        search = EditText(this).apply {
+            id = View.generateViewId()
+            hint = "在這份逐字稿裡找"
+            textSize = 15f
+            isSingleLine = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _, _, _ -> jump(1); true }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { hit = 0; find(); jump(0) }
+            })
+        }
+        count = TextView(this).apply { textSize = 13f; setTextColor(Ui.muted(this@TranscriptActivity)); setPadding(dp(6), 0, dp(2), 0) }
+        fun arrow(t: String, label: String, by: Int) = TextView(this).apply {
+            text = t
+            contentDescription = label
+            textSize = 18f
+            setTextColor(Ui.GREEN)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener { jump(by) }
+        }
+        row.addView(search, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(count)
+        row.addView(arrow("▲", "上一個", -1))
+        row.addView(arrow("▼", "下一個", 1))
+        return row
+    }
+
+    /** 重新找一次；改過字或換了關鍵字都要呼叫 */
+    private fun find() {
+        val q = search.text.toString()
+        hits = TranscriptText.find(lines, q)
+        hit = hit.coerceIn(0, (hits.size - 1).coerceAtLeast(0))
+        count.text = if (q.isBlank()) "" else if (hits.isEmpty()) "找不到" else "${hit + 1}/${hits.size}"
+        adapter.notifyDataSetChanged()
+    }
+
+    /** 跳到下一個（1）或上一個（-1），到底了就繞回去 */
+    private fun jump(by: Int) {
+        if (hits.isEmpty()) return
+        hit = (hit + by + hits.size) % hits.size
+        find()
+        listView.setSelectionFromTop(hits[hit], dp(60))
     }
 
     override fun onResume() {
@@ -121,7 +191,7 @@ class TranscriptActivity : BaseActivity() {
     private fun load() {
         lines = Transcriber.get(this, rec.id)?.let { TranscriptText.parse(it) } ?: emptyList()
         current = -1
-        adapter.notifyDataSetChanged()
+        find()
         highlight()
     }
 
@@ -161,7 +231,7 @@ class TranscriptActivity : BaseActivity() {
         if (!Transcriber.save(this, rec.id, TranscriptText.format(new))) { toast("儲存失敗，手機空間可能不足"); return }
         lines = new
         current = -1
-        adapter.notifyDataSetChanged()
+        find()
         highlight()
     }
 
@@ -172,7 +242,7 @@ class TranscriptActivity : BaseActivity() {
     }
 
     private fun more() {
-        val items = arrayOf("分享文字", "重新轉換", "刪除逐字稿")
+        val items = arrayOf("分享文字", "重新轉換", "刪除逐字稿", "常錯字更正")
         AlertDialog.Builder(this).setItems(items) { _, w ->
             when (w) {
                 0 -> startActivity(Intent.createChooser(
@@ -185,6 +255,11 @@ class TranscriptActivity : BaseActivity() {
                         Transcriber.start(this, rec) { load() }
                     }
                     .setNegativeButton("取消", null).show()
+                3 -> FixWords.edit(this, "儲存後會更正這一份，以後轉成文字也會自動更正。") {
+                    val old = TranscriptText.format(lines)
+                    val new = FixWords.apply(this, old)
+                    if (new != old) { update(TranscriptText.parse(new)); toast("已更正這一份") } else toast("已儲存，這一份沒有需要更正的字")
+                }
                 2 -> AlertDialog.Builder(this).setMessage("確定刪除這份逐字稿？錄音會留著。")
                     .setPositiveButton("刪除") { _, _ -> Transcriber.delete(this, rec.id); finish() }
                     .setNegativeButton("取消", null).show()

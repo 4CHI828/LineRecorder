@@ -59,9 +59,9 @@ object Transcriber {
     // ───────────── 介面 ─────────────
 
     /** 打開逐字稿；已經在看這一份就不用再開 */
-    fun open(a: Activity, rec: Storage.Rec) {
+    fun open(a: Activity, rec: Storage.Rec, find: String = "") {
         if (a is TranscriptActivity && a.rec.id == rec.id) return
-        TranscriptActivity.open(a, rec)
+        TranscriptActivity.open(a, rec, find)
     }
 
     /** 存下修改過的逐字稿 */
@@ -124,7 +124,8 @@ object Transcriber {
             val p = job.preview()
             if (p.isNotBlank()) preview.text = p.takeLast(200)
         }
-        job.onFinish = { text, error ->
+        job.onFinish = { raw, error ->
+            val text = FixWords.apply(a, raw)
             try { dlg.dismiss() } catch (_: Exception) {}
             if (text.isNotBlank()) {
                 fileOf(a, rec.id).writeText(text)
