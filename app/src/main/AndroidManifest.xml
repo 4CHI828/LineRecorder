@@ -54,7 +54,7 @@
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
 
         <activity
-            android:name=".MainActivity"
+            android:name=".MainActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -65,14 +65,14 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
             </intent-filter>
         </activity>
-        <activity android:name=".RecordingsActivity" android:label="錄音" android:exported="false" android:launchMode="singleTop" />
-        <activity android:name=".ContactActivity" android:label="聯絡人" android:exported="false" />
-        <activity android:name=".TranscriptActivity" android:label="逐字稿" android:exported="false" />
-        <activity android:name=".TrashActivity" android:label="回收桶" android:exported="false" />
-        <activity android:name=".LogActivity" android:label="運作紀錄" android:exported="false" />
-        <activity android:name=".StatsActivity" android:label="統計" android:exported="false" />
-        <activity android:name=".SettingsActivity" android:label="設定" android:exported="false" />
-        <activity android:name=".SetupActivity" android:label="設定精靈" android:exported="false" />
+        <activity android:name=".RecordingsActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:label="錄音" android:exported="false" android:launchMode="singleTop" />
+        <activity android:name=".ContactActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:label="聯絡人" android:exported="false" />
+        <activity android:name=".TranscriptActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:label="逐字稿" android:exported="false" />
+        <activity android:name=".TrashActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:label="回收桶" android:exported="false" />
+        <activity android:name=".LogActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:label="運作紀錄" android:exported="false" />
+        <activity android:name=".StatsActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:label="統計" android:exported="false" />
+        <activity android:name=".SettingsActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:label="設定" android:exported="false" />
+        <activity android:name=".SetupActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:label="設定精靈" android:exported="false" />
 
         <service
             android:name=".RecorderAccessibilityService"

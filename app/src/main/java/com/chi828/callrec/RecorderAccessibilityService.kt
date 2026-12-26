@@ -333,6 +333,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         val cell = Prefs.recordPhone(this) && isCell()
         val voip = !cell && isComm()
         if (!cell && !voip) {
+            if (!isCell()) CallState.dropOldPhone()
             contactSkipLogged = false
             cancelledThisCall = false
             return

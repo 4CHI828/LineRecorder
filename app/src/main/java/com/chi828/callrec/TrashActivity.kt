@@ -52,10 +52,10 @@ object Trash {
             val id = k.toLongOrNull() ?: continue
             if ((at as? Long ?: continue) > old) continue
             // 查不出結果（null）就先不動，免得誤刪
-            when (Storage.exists(c, id)) {
-                false -> forget(c, id)
-                true -> sp(c).edit().remove(k).apply()
-                null -> {}
+            when (Storage.placeOf(c, id)) {
+                Storage.Place.GONE -> forget(c, id)
+                Storage.Place.LIVE -> sp(c).edit().remove(k).apply()      // 還原過了
+                Storage.Place.TRASHED, null -> {}                         // 系統還沒刪，下次再看
             }
         }
     }

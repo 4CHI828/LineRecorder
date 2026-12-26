@@ -98,7 +98,14 @@ object Transcriber {
         if (msg != null) AlertDialog.Builder(a).setMessage(msg).setPositiveButton("知道了", null).show() else run(a, rec, false, onDone)
     }
 
+    /** 正在轉的錄音；同一份不能同時轉兩次，會寫到同一個暫存檔。只在主執行緒用 */
+    private val busy = HashSet<Long>()
+
     private fun run(a: Activity, rec: Storage.Rec, offline: Boolean, onDone: () -> Unit) {
+        if (!busy.add(rec.id)) {
+            Toast.makeText(a, "這通正在背景轉文字，轉好就會出現「逐字稿」", Toast.LENGTH_LONG).show()
+            return
+        }
         val pad = (20 * a.resources.displayMetrics.density).toInt()
         val status = TextView(a).apply { text = "準備中…"; textSize = 15f; setTextColor(Ui.text(a)) }
         val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
@@ -125,15 +132,23 @@ object Transcriber {
             if (p.isNotBlank()) preview.text = p.takeLast(200)
         }
         job.onFinish = { raw, error ->
+            busy -= rec.id
             val text = FixWords.apply(a, raw)
+            val saved = text.isNotBlank() && save(a, rec.id, text)
             try { dlg.dismiss() } catch (_: Exception) {}
-            if (text.isNotBlank()) {
-                fileOf(a, rec.id).writeText(text)
-                version++
+            if (text.isNotBlank() && !saved) RecLog.i(a, "⚠ 逐字稿存不進去，手機空間可能不足")
+            else if (saved) {
                 RecLog.i(a, "逐字稿完成：${RecInfo.callerOf(rec.name)}（${text.length} 字，${job.engine}，花了 ${fmtDur(job.elapsed())}）")
             } else if (error != null) RecLog.i(a, "⚠ 轉成文字失敗（${job.engine}）：$error")
             if (!a.isFinishing && !a.isDestroyed) when {
-                text.isNotBlank() -> { onDone(); open(a, rec) }
+                saved -> { onDone(); open(a, rec) }
+                text.isNotBlank() -> AlertDialog.Builder(a).setTitle("逐字稿存不進去")
+                    .setMessage("手機空間可能不足。先複製起來才不會不見，清出空間後再轉一次。")
+                    .setPositiveButton("複製文字") { _, _ ->
+                        a.getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("逐字稿", text))
+                    }
+                    .setNegativeButton("關閉", null).show()
                 error != null -> AlertDialog.Builder(a).setTitle("沒辦法轉成文字").setMessage(error)
                     .setPositiveButton("知道了", null).show()
                 else -> Toast.makeText(a, "已停止", Toast.LENGTH_SHORT).show()

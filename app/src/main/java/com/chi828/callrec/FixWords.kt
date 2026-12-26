@@ -17,7 +17,7 @@ object FixWords {
         val et = EditText(a).apply {
             setText(Prefs.fixWords(a))
             setSelection(text.length)
-            hint = "一行一組，例如：\n欣太=欣泰\n有要要=有有有"
+            hint = "一行一組，例如：\n小名=小明\n會一=會議"
             minLines = 4
             maxLines = 10
         }

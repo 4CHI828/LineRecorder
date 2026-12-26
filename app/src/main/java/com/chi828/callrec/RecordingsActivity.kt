@@ -521,7 +521,7 @@ class RecordingsActivity : BaseActivity() {
         val caller = RecInfo.callerOf(rec.name)
         val label = "片段 ${Media.clipLabel(startMs)}-${Media.clipLabel(endMs)}"
         val who = if (caller.endsWith(" 通話") || caller == RecorderAccessibilityService.MANUAL_LABEL) label else "${caller.take(30)}（$label）"
-        val name = Storage.safe("${prefix}_${who.replace('_', ' ')}_$stamp") + ".m4a"
+        val name = Storage.safe("${prefix}_${who}_$stamp") + ".m4a"
         val ctx = applicationContext
         Toast.makeText(this, "截取中…", Toast.LENGTH_SHORT).show()
         Thread {

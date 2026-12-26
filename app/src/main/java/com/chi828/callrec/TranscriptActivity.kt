@@ -119,7 +119,19 @@ class TranscriptActivity : BaseActivity() {
         root.isFocusableInTouchMode = true
         root.requestFocus()
         load()
-        if (savedInstanceState == null) intent.getStringExtra("find")?.takeIf { it.isNotEmpty() }?.let { search.setText(it) }
+        // 改字體大小會重建畫面：接著剛才搜尋的
+        val q = if (savedInstanceState == null) intent.getStringExtra("find") else savedInstanceState.getString("find")
+        if (!q.isNullOrEmpty()) search.setText(q)
+        hit = savedInstanceState?.getInt("hit") ?: 0
+        find()
+        jump(0)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!::search.isInitialized) return
+        outState.putString("find", search.text.toString())
+        outState.putInt("hit", hit)
     }
 
     private fun searchRow(): View {
@@ -129,7 +141,6 @@ class TranscriptActivity : BaseActivity() {
             setPadding(dp(16), dp(4), dp(12), 0)
         }
         search = EditText(this).apply {
-            id = View.generateViewId()
             hint = "在這份逐字稿裡找"
             textSize = 15f
             isSingleLine = true

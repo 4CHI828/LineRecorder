@@ -448,6 +448,13 @@ object CallState {
     @Volatile var callerName: String? = null
     @Volatile var callerNameAt = 0L
     @Volatile var phoneCaller: String? = null           // 普通電話的對方名字／號碼
+        set(v) { field = v; phoneCallerAt = System.currentTimeMillis() }
+    @Volatile private var phoneCallerAt = 0L
+
+    /** 沒有在通話時呼叫：超過 1 分鐘的電話名字是上一通（未接）留下的。通知監聽斷線時收不到「通知消失」，要靠這裡清 */
+    fun dropOldPhone() {
+        if (phoneCaller != null && System.currentTimeMillis() - phoneCallerAt > 60_000) phoneCaller = null
+    }
     @Volatile var screenCaller: String? = null          // 從通話畫面讀到的對方名字
     @Volatile var screenCallerPkg: String? = null
     @Volatile var lastNotifDebug: String? = null        // 最近一則通話通知的內容（抓不到名字時寫進紀錄）
@@ -650,10 +657,13 @@ object Storage {
         }
     }
 
-    /** 這個錄音還在嗎（回收桶裡的也算）；查不出來回傳 null */
-    fun exists(c: Context, id: Long): Boolean? = try {
+    enum class Place { GONE, TRASHED, LIVE }
+
+    /** 這個錄音在哪裡：已經刪掉、在回收桶、還在清單；查不出來回傳 null */
+    fun placeOf(c: Context, id: Long): Place? = try {
         val b = android.os.Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
-        c.contentResolver.query(android.content.ContentUris.withAppendedId(collection(), id), arrayOf(MediaStore.Audio.Media._ID), b, null)?.use { it.count > 0 }
+        c.contentResolver.query(android.content.ContentUris.withAppendedId(collection(), id), arrayOf(MediaStore.MediaColumns.IS_TRASHED), b, null)
+            ?.use { if (!it.moveToFirst()) Place.GONE else if (it.getInt(0) == 1) Place.TRASHED else Place.LIVE }
     } catch (_: Exception) {
         null
     }

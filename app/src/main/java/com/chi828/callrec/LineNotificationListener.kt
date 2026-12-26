@@ -36,7 +36,11 @@ class LineNotificationListener : NotificationListenerService() {
             main.removeCallbacksAndMessages(null)
             RecLog.d(app, "通知監聽暫時中斷，等系統重新連線")
             main.postDelayed({ ensure(app) }, 10_000)
-            main.postDelayed({ ensure(app) }, 60_000)
+            main.postDelayed({
+                ensure(app)
+                // 斷線時不知道通話通知消失了沒：先當作沒有，連回來會重新讀，免得下一通套到舊名字
+                if (!connected && !RecorderAccessibilityService.isRecording) CallState.callNotifPkg = null
+            }, 60_000)
             main.postDelayed({
                 if (!connected) RecLog.i(app, if (granted(app)) "⚠ 通知監聽超過 5 分鐘連不回來，對方名字可能抓不到。可以把「通知存取」關掉再打開"
                 else "⚠ 「通知存取」被關掉了，對方名字可能抓不到")
@@ -99,8 +103,9 @@ class LineNotificationListener : NotificationListenerService() {
         if (!CallState.isCallNotification(n)) return
         val title = CallState.titleOf(n) ?: return
         if (!CallState.isPhoneName(title)) return          // 「來電」「通話中」不是名字
-        if (title != CallState.phoneCaller) {
-            CallState.phoneCaller = title
+        val isNew = title != CallState.phoneCaller
+        CallState.phoneCaller = title                      // 一樣也要重設，更新時間
+        if (isNew) {
             RecLog.d(this, "偵測到電話通話通知（$title）")
             CallState.changed()
         }
