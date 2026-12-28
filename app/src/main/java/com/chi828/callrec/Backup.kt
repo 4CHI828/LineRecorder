@@ -91,7 +91,8 @@ object Backup {
                 val o = meta.optJSONObject(name) ?: continue
                 val rec = byName[name]
                 if (rec == null) { nMissing++; continue }
-                Meta.setStar(c, rec.id, o.optBoolean("star", false))
+                // 只加不拿掉：匯出之後才加的星號要留著
+                if (o.optBoolean("star", false)) Meta.setStar(c, rec.id, true)
                 if (o.has("note")) Meta.setNote(c, rec.id, o.optString("note"))
                 if (o.has("tags")) Meta.setTags(c, rec.id, o.optString("tags").lines())
                 if (o.has("marks")) Meta.setMarks(c, rec.id, o.optString("marks").split(',').mapNotNull { it.trim().toLongOrNull() })

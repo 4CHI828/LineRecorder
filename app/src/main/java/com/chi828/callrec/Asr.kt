@@ -73,7 +73,7 @@ object Asr {
     fun addListener(l: () -> Unit) { listeners += l }
     fun removeListener(l: () -> Unit) { listeners -= l }
     fun notifyChanged() = changed()
-    private var polling = false
+    private var pollId = -1L                      // 正在追蹤哪一個下載；取消後馬上下載別的，要換成追蹤新的
     private fun changed() { main.post { listeners.toList().forEach { it() } } }
 
     fun dir(c: Context, m: Model) = File(c.noBackupFilesDir, m.dirName)
@@ -164,20 +164,29 @@ object Asr {
     fun cleanForLite(c: Context) {
         val had = MODELS.filter { dir(c, it).exists() }
         had.forEach { dir(c, it).deleteRecursively() }
+        // 下載或安裝到一半的
+        val id = Prefs.asrDownload(c)
+        if (id >= 0) {
+            try { c.getSystemService(DownloadManager::class.java).remove(id) } catch (_: Exception) {}
+            Prefs.setAsrDownload(c, -1, "")
+        }
+        MODELS.forEach { archive(c, it).delete() }
+        File(c.noBackupFilesDir, "asr_tmp").deleteRecursively()
         if (had.isNotEmpty()) RecLog.i(c, "精簡版不含離線語音，已清掉下載的模型")
     }
 
     private fun poll(c: Context, m: Model, id: Long) {
-        if (polling) return
-        polling = true
+        if (pollId == id) return
+        pollId = id
         main.post(object : Runnable {
             override fun run() {
-                if (Prefs.asrDownload(c) != id) { polling = false; return }
+                if (pollId != id) return
+                if (Prefs.asrDownload(c) != id) { pollId = -1; return }
                 val (status, pct) = Updater.progress(c, id)
                 when (status) {
-                    DownloadManager.STATUS_SUCCESSFUL -> { polling = false; Prefs.setAsrDownload(c, -1, ""); install(c, m) }
+                    DownloadManager.STATUS_SUCCESSFUL -> { pollId = -1; Prefs.setAsrDownload(c, -1, ""); install(c, m) }
                     DownloadManager.STATUS_FAILED -> {
-                        polling = false
+                        pollId = -1
                         Prefs.setAsrDownload(c, -1, "")
                         phase = Phase.IDLE
                         active = null
@@ -256,21 +265,34 @@ object Asr {
 
     // ───────────── 跟辨識程序溝通 ─────────────
 
+    private class Gone : IllegalStateException("辨識程式中斷了，可能是手機記憶體不足")
+
     /** 用完一定要 close()。除了建構以外都在背景執行緒呼叫 */
     class Client(private val c: Context, private val m: Model) {
-        private val latch = java.util.concurrent.CountDownLatch(1)
         @Volatile private var b: IBinder? = null
         private val conn = object : ServiceConnection {
-            override fun onServiceConnected(n: ComponentName?, s: IBinder?) { b = s; latch.countDown() }
+            override fun onServiceConnected(n: ComponentName?, s: IBinder?) { b = s }
             override fun onServiceDisconnected(n: ComponentName?) { b = null }
         }
         private val bound = c.bindService(Intent().setClassName(c, SERVICE), conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
 
         /** 載入模型；失敗會丟例外 */
         fun load() {
-            if (!bound || !latch.await(15, java.util.concurrent.TimeUnit.SECONDS)) throw IllegalStateException("辨識程式沒有啟動")
-            val r = call(LOAD) { it.writeString(m.id); it.writeString(dir(c, m).path) }
-            if (r.isNotEmpty()) throw IllegalStateException(r)
+            // 上一次的辨識程序可能正在結束：剛好連到它就等系統重開，再試一次
+            for (i in 0..1) {
+                waitReady()
+                val r = try { call(LOAD) { it.writeString(m.id); it.writeString(dir(c, m).path) } } catch (e: Gone) { if (i == 1) throw e; b = null; continue }
+                if (r.isNotEmpty()) throw IllegalStateException(r)
+                return
+            }
+        }
+
+        private fun waitReady() {
+            val until = System.currentTimeMillis() + 15_000
+            while (b?.isBinderAlive != true) {
+                if (!bound || System.currentTimeMillis() > until) throw IllegalStateException("辨識程式沒有啟動")
+                Thread.sleep(100)
+            }
         }
 
         fun decode(pcm: File, from: Long, count: Int): String {
@@ -280,7 +302,7 @@ object Asr {
         }
 
         private fun call(code: Int, fill: (Parcel) -> Unit): String {
-            val s = b ?: throw IllegalStateException("辨識程式中斷了，可能是手機記憶體不足")
+            val s = b ?: throw Gone()
             val d = Parcel.obtain()
             val r = Parcel.obtain()
             try {
@@ -288,7 +310,7 @@ object Asr {
                 s.transact(code, d, r, 0)
                 return r.readString() ?: ""
             } catch (_: android.os.DeadObjectException) {
-                throw IllegalStateException("辨識程式中斷了，可能是手機記憶體不足")
+                throw Gone()
             } finally {
                 d.recycle()
                 r.recycle()

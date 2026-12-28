@@ -44,10 +44,15 @@ class AsrService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
-    /** 用完程序就會結束，所以一個程序只會載入一個模型 */
+    private var loaded = ""
+
+    /** 用完程序就會結束；上一次還沒收完就換模型時，先放掉舊的再載入 */
     @Synchronized
     private fun load(id: String, dir: String) {
-        if (rec != null) return
+        if (rec != null && loaded == id) return
+        rec?.release()
+        rec = null
+        loaded = ""
         hant = assets.open("s2t.dat").use { Hant(it) }
         fun f(name: String) = File(dir, name).path
         val cfg = when (id) {
@@ -70,6 +75,7 @@ class AsrService : Service() {
         }
         cfg.numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         rec = OfflineRecognizer(null, OfflineRecognizerConfig(modelConfig = cfg))
+        loaded = id
     }
 
     /** 檔案是 16000 Hz 單聲道 16-bit；前後各補一點靜音，字頭字尾比較不會漏 */

@@ -92,6 +92,12 @@ object Transcriber {
         if (msg != null) AlertDialog.Builder(a).setMessage(msg).setPositiveButton("知道了", null).show() else run(a, rec, null, onDone)
     }
 
+    /** 這次的結果不完整、而且原本就有逐字稿：保留原本的 */
+    private fun keepsOld(complete: Boolean, text: String, old: String?) = !complete && text.isNotBlank() && !old.isNullOrBlank()
+
+    /** 離線辨識一次只能一個：同一個辨識程序只裝得下一個模型 */
+    private val offlineTurn = java.util.concurrent.Semaphore(1)
+
     /** 正在轉的錄音；同一份不能同時轉兩次，會寫到同一個暫存檔。只在主執行緒用 */
     private val busy = HashSet<Long>()
 
@@ -125,16 +131,36 @@ object Transcriber {
             val p = job.preview()
             if (p.isNotBlank()) preview.text = p.takeLast(200)
         }
-        job.onFinish = { raw, error ->
+        job.onFinish = { raw, error, complete ->
             busy -= rec.id
             val text = FixWords.apply(a, raw)
-            val saved = text.isNotBlank() && save(a, rec.id, text)
             try { dlg.dismiss() } catch (_: Exception) {}
-            if (text.isNotBlank() && !saved) RecLog.i(a, "⚠ 逐字稿存不進去，手機空間可能不足")
-            else if (saved) {
-                RecLog.i(a, "逐字稿完成：${RecInfo.callerOf(rec.name)}（${text.length} 字，${job.engine}，花了 ${fmtDur(job.elapsed())}）")
-            } else if (error != null) RecLog.i(a, "⚠ 轉成文字失敗（${job.engine}）：$error")
+            val who = RecInfo.callerOf(rec.name)
+            // 只轉了一部分時，不能蓋掉原本的逐字稿（可能是完整的，或改過字）
+            val keepOld = keepsOld(complete, text, get(a, rec.id))
+            val saved = text.isNotBlank() && !keepOld && save(a, rec.id, text)
+            val used = "${job.engine}，花了 ${fmtDur(job.elapsed())}"
+            RecLog.i(a, when {
+                error != null -> "⚠ 轉成文字失敗（$used）：$error" + if (keepOld) "；原本的逐字稿沒有動" else if (saved) "；已存下前面轉好的部分" else ""
+                keepOld -> "轉成文字停在一半（$used），原本的逐字稿沒有動：$who"
+                text.isBlank() -> "已停止轉成文字：$who"
+                !saved -> "⚠ 逐字稿存不進去，手機空間可能不足"
+                !complete -> "逐字稿只轉了一部分：$who（${text.length} 字，$used）"
+                else -> "逐字稿完成：$who（${text.length} 字，$used）"
+            })
             if (!a.isFinishing && !a.isDestroyed) when {
+                keepOld -> AlertDialog.Builder(a).setTitle(if (error != null) "轉到一半中斷了" else "只轉了一部分")
+                    .setMessage((if (error != null) "$error\n\n" else "") + "原本的逐字稿沒有動。要改用這次轉好的前面部分嗎？原本的會被蓋掉。")
+                    .setPositiveButton("保留原本的", null)
+                    .setNegativeButton("改用這次的") { _, _ ->
+                        if (save(a, rec.id, text)) { onDone(); open(a, rec) }
+                        else Toast.makeText(a, "存不進去，手機空間可能不足", Toast.LENGTH_LONG).show()
+                    }.show()
+                saved && error != null -> {
+                    onDone()
+                    AlertDialog.Builder(a).setTitle("轉到一半中斷了").setMessage("$error\n\n前面轉好的部分已經存下來。")
+                        .setPositiveButton("看逐字稿") { _, _ -> open(a, rec) }.setNegativeButton("關閉", null).show()
+                }
                 saved -> { onDone(); open(a, rec) }
                 text.isNotBlank() -> AlertDialog.Builder(a).setTitle("逐字稿存不進去")
                     .setMessage("手機空間可能不足。先複製起來才不會不見，清出空間後再轉一次。")
@@ -162,13 +188,16 @@ object Transcriber {
         private val offline = model != null
         private val main = Handler(Looper.getMainLooper())
         var onUpdate: () -> Unit = {}
-        var onFinish: (String, String?) -> Unit = { _, _ -> }
+        /** 文字、錯誤、是不是整段都轉完了 */
+        var onFinish: (String, String?, Boolean) -> Unit = { _, _, _ -> }
         var engine = "準備聲音"
         var status = "準備聲音…"
         @Volatile var fraction = 0f
 
-        private val pcm = File(c.cacheDir, "speech_${rec.id}.pcm")
         private val began = System.currentTimeMillis()
+        // 每次用不同的檔名：停止後馬上重轉時，舊的那次可能還在收尾
+        private val pcm = File(c.cacheDir, "speech_${rec.id}_$began.pcm")
+        private val pcmLv = File(pcm.path + ".lv")
         private var speechBegan = 0L
         private var parts: List<SpeechPrep.Part> = emptyList()
         private var gains = FloatArray(0)
@@ -238,11 +267,17 @@ object Transcriber {
                     }
                 } catch (e: Exception) {
                     main.post { finish("讀取錄音失敗：${e.message}") }
+                } finally {
+                    if (over) wipe()
                 }
             }.start()
         }
 
+        private fun wipe() { pcm.delete(); pcmLv.delete() }
+
         private fun prepare() {
+            // 以前中途被關掉留下的
+            c.cacheDir.listFiles { f -> f.name.startsWith("speech_") && System.currentTimeMillis() - f.lastModified() > 6 * 3_600_000L }?.forEach { it.delete() }
             var rs: SpeechPrep.Resampler? = null
             val meter = Leveler.Meter(SpeechPrep.RATE)
             pcm.outputStream().buffered(65536).use { out ->
@@ -252,6 +287,7 @@ object Transcriber {
                     out.write(bytes(o, o.size))
                 }
             }
+            if (over) return
             val lv = meter.levels()
             gains = meter.finish()
             levels = FloatArray(lv.size) { lv[it] * gains.getOrElse(it) { 1f } }
@@ -265,7 +301,7 @@ object Transcriber {
 
         /** 把暫存檔換成放大過的（小聲的一方拉高） */
         private fun level() {
-            val out = File(pcm.path + ".lv")
+            val out = pcmLv
             val ap = Leveler.Applier(SpeechPrep.RATE, gains)
             val s = ShortArray(8192)
             pcm.inputStream().buffered(65536).use { i -> out.outputStream().buffered(65536).use { o ->
@@ -276,9 +312,12 @@ object Transcriber {
 
         /** 離線模型：在背景一句一句轉，跟辨識程序要結果 */
         private fun runOffline() {
+            if (over) return
             if (parts.isEmpty()) { main.post { finish("這段錄音沒有聲音，沒辦法轉成文字。") }; return }
             main.post { engine = model!!.name.substringBefore('（'); status = "載入模型…"; fraction = 0f }
-            val client = Asr.Client(c, model!!)
+            // 上一個停止後要等它收尾
+            while (!offlineTurn.tryAcquire(300, java.util.concurrent.TimeUnit.MILLISECONDS)) if (over) return
+            val client = try { Asr.Client(c, model!!) } catch (e: Exception) { offlineTurn.release(); throw e }
             try {
                 client.load()
                 main.post { speechBegan = System.currentTimeMillis() }
@@ -299,6 +338,7 @@ object Transcriber {
                 main.post { finish("離線模型出錯：${e.message}") }
             } finally {
                 client.close()
+                offlineTurn.release()
             }
         }
 
@@ -535,13 +575,13 @@ object Transcriber {
             val complete = speechBegan > 0 && index >= parts.size
             over = true
             close()
-            Thread { pcm.delete() }.start()
+            Thread { wipe() }.start()
             val body = texts.entries.joinToString("\n") { "[${fmtDur(it.key)}] ${it.value}" }
             val note = listOfNotNull(
                 if (!complete) "只轉了前面一部分" else null, if (skipped + gaps > 0) "有 ${skipped + gaps} 段聽不出內容" else null
             ).joinToString("，")
             val text = if (body.isEmpty() || note.isEmpty()) body else "$body\n\n（$note）"
-            onFinish(text, error ?: if (complete && body.isEmpty()) "這段錄音沒有辨識出文字。${if (skipped > 0) "\n$lastError" else ""}" else null)
+            onFinish(text, error ?: if (complete && body.isEmpty()) "這段錄音沒有辨識出文字。${if (skipped > 0) "\n$lastError" else ""}" else null, complete)
         }
 
         private fun errorText(e: Int) = when (e) {
