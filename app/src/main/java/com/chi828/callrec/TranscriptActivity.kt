@@ -262,8 +262,10 @@ class TranscriptActivity : BaseActivity() {
                         .putExtra(Intent.EXTRA_TEXT, TranscriptText.format(lines)), "分享逐字稿"))
                 1 -> AlertDialog.Builder(this).setMessage("重新轉換會蓋掉現在的逐字稿，包括你改過的字。")
                     .setPositiveButton("重新轉換") { _, _ ->
-                        if (PlayerHub.isPlaying) PlayerHub.toggle()
-                        Transcriber.start(this, rec) { load() }
+                        ModelDialog.pick(this, "用哪個模型？") { m ->
+                            if (PlayerHub.isPlaying) PlayerHub.toggle()
+                            Transcriber.start(this, rec, m) { load() }
+                        }
                     }
                     .setNegativeButton("取消", null).show()
                 3 -> FixWords.edit(this, "儲存後會更正這一份，以後轉成文字也會自動更正。") {

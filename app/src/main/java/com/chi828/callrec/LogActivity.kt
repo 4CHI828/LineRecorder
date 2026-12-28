@@ -129,7 +129,7 @@ class LogActivity : BaseActivity() {
 
 
     private fun load() {
-        modeBtns.forEachIndexed { i, b -> Ui.tint(b, if (i == mode) Ui.GREEN else Ui.GRAY) }
+        modeBtns.forEachIndexed { i, b -> Ui.tint(b, if (i == mode) Ui.FILL else Ui.GRAY) }
         val ctx = applicationContext
         Thread {
             val all = RecLog.entries(ctx)

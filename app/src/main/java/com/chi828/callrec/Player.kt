@@ -420,7 +420,7 @@ class PlayerBar(
         val done = { act.onTranscriptChanged(); refresh() }
         if (Transcriber.has(act, r.id)) { Transcriber.open(act, r); return }
         if (PlayerHub.isPlaying) PlayerHub.toggle()
-        Transcriber.start(act, r, done)
+        Transcriber.start(act, r, onDone = done)
     }
 
     private fun toggleBoost() {
@@ -501,9 +501,9 @@ class PlayerBar(
             textKey = key
             val has = Transcriber.has(act, id)
             textBtn.text = if (has) "逐字稿" else "轉文字"
-            textBtn.setTextColor(if (has) Color.WHITE else Ui.GREEN)
-            textBtn.background = Ui.rounded(act, if (has) Ui.GREEN else Ui.tint(act), 14)
-            textBtn.setCompoundDrawablesRelative(Ui.drawable(act, R.drawable.ic_transcribe, if (has) Color.WHITE else Ui.GREEN, 15), null, null, null)
+            textBtn.setTextColor(if (has) Ui.on(Ui.FILL) else Ui.GREEN)
+            textBtn.background = Ui.rounded(act, if (has) Ui.FILL else Ui.tint(act), 14)
+            textBtn.setCompoundDrawablesRelative(Ui.drawable(act, R.drawable.ic_transcribe, if (has) Ui.on(Ui.FILL) else Ui.GREEN, 15), null, null, null)
         }
         wave.bins = PlayerHub.wave
         wave.progress = if (dur > 0) pos.toFloat() / dur else 0f

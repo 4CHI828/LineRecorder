@@ -60,7 +60,17 @@ object Prefs {
 
     /** 正在下載的離線語音模型（DownloadManager 的編號），-1 = 沒有 */
     fun asrDownload(c: Context) = sp(c).getLong("asrDownload", -1L)
-    fun setAsrDownload(c: Context, v: Long) = sp(c).edit().putLong("asrDownload", v).apply()
+    fun asrDownloadModel(c: Context): String = sp(c).getString("asrDownloadModel", null) ?: "sense"
+    fun setAsrDownload(c: Context, v: Long, model: String) =
+        sp(c).edit().putLong("asrDownload", v).putString("asrDownloadModel", model).apply()
+
+    /** 轉文字平常用哪個離線模型（Asr.Model 的 id） */
+    fun asrModel(c: Context): String = sp(c).getString("asrModel", null) ?: "sense"
+    fun setAsrModel(c: Context, v: String) = sp(c).edit().putString("asrModel", v).apply()
+
+    /** 設定頁收起來的大項目，一行一個 */
+    fun folded(c: Context): Set<String> = (sp(c).getString("folded", "") ?: "").lines().filter { it.isNotEmpty() }.toSet()
+    fun setFolded(c: Context, v: Set<String>) = sp(c).edit().putString("folded", v.joinToString("\n")).apply()
 
     /** 用耳機通話時透過 Shizuku 錄對方聲音（實驗） */
     fun farVoice(c: Context) = sp(c).getBoolean("farVoice", false)
@@ -132,7 +142,22 @@ object Prefs {
         "琥珀金" to "#C98A00",
         "酒紅" to "#AD1457",
         "石墨灰" to "#546E7A",
+        // 亮色。存的是第幾個，新的只能加在最後面
+        "亮黃" to "#FFD600",
+        "檸檬綠" to "#C6E000",
+        "螢光綠" to "#39E600",
+        "青蘋果" to "#8BE04E",
+        "亮青" to "#00E5D0",
+        "冰藍" to "#40C4FF",
+        "亮藍" to "#2979FF",
+        "亮紫" to "#B388FF",
+        "亮粉" to "#FF6FB5",
+        "桃紅" to "#FF2D78",
+        "蜜桃" to "#FF9E80",
+        "亮橘" to "#FF9100",
     )
+    /** 從第幾個開始是亮色 */
+    const val PALETTE_BRIGHT = 14
     val PALETTES: List<String> get() = PALETTE_COLORS.map { it.first }
     fun palette(c: Context) = sp(c).getInt("palette", 0).coerceIn(0, PALETTE_COLORS.size - 1)
     fun setPalette(c: Context, v: Int) = sp(c).edit().putInt("palette", v).apply()

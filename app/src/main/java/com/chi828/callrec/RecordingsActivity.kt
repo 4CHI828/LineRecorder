@@ -370,11 +370,11 @@ class RecordingsActivity : BaseActivity() {
             val tv = TextView(this).apply {
                 text = "$label $n"
                 textSize = 13.5f
-                setTextColor(if (on) android.graphics.Color.WHITE else Ui.text(this@RecordingsActivity))
-                background = Ui.rounded(this@RecordingsActivity, if (on) Ui.GREEN else Ui.border(this@RecordingsActivity), 16)
+                setTextColor(if (on) Ui.on(Ui.FILL) else Ui.text(this@RecordingsActivity))
+                background = Ui.rounded(this@RecordingsActivity, if (on) Ui.FILL else Ui.border(this@RecordingsActivity), 16)
                 setPadding(dp(14), dp(7), dp(14), dp(7))
                 if (iconRes != 0) {
-                    setCompoundDrawablesRelative(Ui.drawable(this@RecordingsActivity, iconRes, if (on) android.graphics.Color.WHITE else Ui.STAR, 15), null, null, null)
+                    setCompoundDrawablesRelative(Ui.drawable(this@RecordingsActivity, iconRes, if (on) Ui.on(Ui.FILL) else Ui.STAR, 15), null, null, null)
                     compoundDrawablePadding = dp(4)
                 }
                 setOnClickListener { selectedApp = app; rebuildRows() }

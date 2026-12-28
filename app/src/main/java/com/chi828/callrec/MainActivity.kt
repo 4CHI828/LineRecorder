@@ -253,10 +253,12 @@ class MainActivity : BaseActivity() {
                 0 -> Ui.GRAY to R.drawable.ic_pause_circle
                 1 -> Ui.RED to R.drawable.ic_warn
                 2 -> Ui.RED to R.drawable.ic_record
-                else -> Ui.GREEN to R.drawable.ic_check
+                else -> Ui.FILL to R.drawable.ic_check
             }
             statusCard.background = Ui.gradient(this, color)
-            statusIcon.setImageDrawable(Ui.drawable(this, icon, Color.WHITE, 14))
+            statusTitle.setTextColor(Ui.on(color))
+            statusSub.setTextColor(Ui.on(color))
+            statusIcon.setImageDrawable(Ui.drawable(this, icon, Ui.on(color), 14))
             levelRow.visibility = if (state == 2) View.VISIBLE else View.GONE
             pulse?.cancel()
             statusIcon.alpha = 1f

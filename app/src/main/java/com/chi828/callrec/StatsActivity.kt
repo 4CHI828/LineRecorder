@@ -79,7 +79,7 @@ class StatsActivity : BaseActivity() {
     }
 
     private fun render() {
-        rangeBtns.forEach { Ui.tint(it, if (it.tag == rangeDays) Ui.GREEN else Ui.GRAY) }
+        rangeBtns.forEach { Ui.tint(it, if (it.tag == rangeDays) Ui.FILL else Ui.GRAY) }
         body.removeAllViews()
         val from = if (rangeDays == 0) 0L else startOfDay(rangeDays - 1)
         val recs = all.filter { it.dateSec >= from && !RecInfo.isClip(it.name) }
@@ -117,7 +117,7 @@ class StatsActivity : BaseActivity() {
         }
         val maxDay = days.maxOf { it.third }.coerceAtLeast(1)
         days.reversed().filter { rangeDays != 0 || it.second > 0 }.forEach { (label, n, ms) ->
-            dayCard.addView(bar(label, ms.toFloat() / maxDay, if (n == 0) "—" else "$n 通 · ${fmtDur(ms)}", Ui.GREEN))
+            dayCard.addView(bar(label, ms.toFloat() / maxDay, if (n == 0) "—" else "$n 通 · ${fmtDur(ms)}", Ui.FILL))
         }
         body.addView(dayCard)
 

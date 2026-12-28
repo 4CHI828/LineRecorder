@@ -22,6 +22,13 @@ object Ui {
     var GREEN = LINE_GREEN
         private set
 
+    /** 當底色用的主色（按鈕、狀態卡、開關）。亮色配色在白天模式下，GREEN 會加深成看得清楚的字色，這個維持原本的亮色 */
+    var FILL = LINE_GREEN
+        private set
+
+    /** 放在這個底色上的字：亮色用深色字，其他用白字 */
+    fun on(bg: Int) = Tone.on(bg)
+
     val RED = Color.parseColor("#E53935")
     val ORANGE = Color.parseColor("#FB8C00")
     val BLUE = Color.parseColor("#1E88E5")
@@ -30,7 +37,8 @@ object Ui {
     val CARD = Color.parseColor("#1A808080")
 
     fun init(c: Context) {
-        GREEN = paletteColor(c, Prefs.palette(c))
+        FILL = paletteColor(c, Prefs.palette(c))
+        GREEN = if (isDark(c)) FILL else Tone.onLight(FILL)
     }
 
     /** 第 i 個配色的主色 */
@@ -49,7 +57,7 @@ object Ui {
 
     /** 狀態卡用的斜向漸層 */
     fun gradient(c: Context, color: Int, radiusDp: Int = 22) = GradientDrawable(
-        GradientDrawable.Orientation.TL_BR, intArrayOf(color, shade(color, 0.72f))
+        GradientDrawable.Orientation.TL_BR, intArrayOf(color, shade(color, if (Tone.isBright(color)) 0.85f else 0.72f))
     ).apply { cornerRadius = dp(c, radiusDp).toFloat() }
 
     /** 開關用主色 */
@@ -57,7 +65,7 @@ object Ui {
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
         val sSwitch = sw as? android.widget.Switch ?: return
         sSwitch.thumbTintList = ColorStateList(states, intArrayOf(Color.WHITE, if (isDark(c)) Color.parseColor("#9AA09A") else Color.WHITE))
-        sSwitch.trackTintList = ColorStateList(states, intArrayOf(GREEN, if (isDark(c)) Color.parseColor("#3A3F3A") else Color.parseColor("#C9CEC9")))
+        sSwitch.trackTintList = ColorStateList(states, intArrayOf(FILL, if (isDark(c)) Color.parseColor("#3A3F3A") else Color.parseColor("#C9CEC9")))
     }
 
     fun isDark(c: Context) =
@@ -128,13 +136,13 @@ object Ui {
         layoutParams = LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp))
     }
 
-    fun button(c: Context, text: String, color: Int = GREEN, iconRes: Int = 0, onClick: () -> Unit): Button = Button(c).apply {
+    fun button(c: Context, text: String, color: Int = FILL, iconRes: Int = 0, onClick: () -> Unit): Button = Button(c).apply {
         this.text = text
         isAllCaps = false
-        setTextColor(Color.WHITE)
+        setTextColor(on(color))
         backgroundTintList = ColorStateList.valueOf(color)
         if (iconRes != 0) {
-            setCompoundDrawablesRelative(drawable(c, iconRes, Color.WHITE, 18), null, null, null)
+            setCompoundDrawablesRelative(drawable(c, iconRes, on(color), 18), null, null, null)
             compoundDrawablePadding = dp(c, 6)
         }
         setOnClickListener { onClick() }
@@ -142,6 +150,7 @@ object Ui {
 
     fun tint(b: Button, color: Int) {
         b.backgroundTintList = ColorStateList.valueOf(color)
+        b.setTextColor(on(color))
     }
 
     /** 名字第一個字的彩色圓形頭像 */

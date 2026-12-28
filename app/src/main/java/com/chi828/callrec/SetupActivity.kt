@@ -90,14 +90,14 @@ class SetupActivity : BaseActivity() {
             setPadding(0, dp(18), 0, dp(6))
         }
         content.addView(stateView, LinearLayout.LayoutParams(-1, -2))
-        actionBtn = Ui.button(this, "", Ui.GREEN) { steps[index].action() }
+        actionBtn = Ui.button(this, "", Ui.FILL) { steps[index].action() }
         content.addView(actionBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         scroll.addView(content)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         backBtn = Ui.button(this, "上一步", Ui.GRAY) { go(index - 1) }
-        nextBtn = Ui.button(this, "下一步", Ui.GREEN) { next() }
+        nextBtn = Ui.button(this, "下一步", Ui.FILL) { next() }
         nav.addView(backBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
         nav.addView(nextBtn, LinearLayout.LayoutParams(0, -2, 1.4f).apply { marginStart = dp(6) })
         root.addView(nav)
@@ -207,13 +207,13 @@ class SetupActivity : BaseActivity() {
             s.done == null && s.actionText != null -> "設定好了，下一步"
             else -> "下一步"
         }
-        Ui.tint(nextBtn, if (done == false) Ui.GRAY else Ui.GREEN)
+        Ui.tint(nextBtn, if (done == false) Ui.GRAY else Ui.FILL)
 
         dots.removeAllViews()
         steps.forEachIndexed { i, st ->
             val ok = st.done?.invoke() == true
             val color = when {
-                i == index -> Ui.GREEN
+                i == index -> Ui.FILL
                 ok -> Ui.tint(this, Ui.GREEN, 110)
                 else -> Ui.border(this)
             }

@@ -74,17 +74,11 @@ object Transcriber {
         false
     }
 
-    fun start(a: Activity, rec: Storage.Rec, onDone: () -> Unit) {
+    /** model = 指定用哪個離線模型；null 就用平常選的 */
+    fun start(a: Activity, rec: Storage.Rec, model: Asr.Model? = null, onDone: () -> Unit) {
         if (!BuildConfig.OFFLINE_ASR) { startBuiltIn(a, rec, onDone); return }
-        Asr.refresh(a)
-        when (Asr.state) {
-            Asr.State.READY -> run(a, rec, true, onDone)
-            Asr.State.NONE -> Asr.askDownload(a) { startBuiltIn(a, rec, onDone) }
-            else -> AlertDialog.Builder(a).setTitle("離線語音模型${Asr.text(a)}")
-                .setMessage("裝好之後再按一次「轉文字」就會使用。也可以先用手機內建的辨識。")
-                .setPositiveButton("等下載完", null)
-                .setNeutralButton("先用手機內建的") { _, _ -> startBuiltIn(a, rec, onDone) }.show()
-        }
+        val m = model ?: Asr.current(a)
+        if (m != null) run(a, rec, m, onDone) else ModelDialog.show(a) { startBuiltIn(a, rec, onDone) }
     }
 
     private fun startBuiltIn(a: Activity, rec: Storage.Rec, onDone: () -> Unit) {
@@ -95,13 +89,13 @@ object Transcriber {
                 "這支手機找不到語音辨識服務，$instead"
             else -> null
         }
-        if (msg != null) AlertDialog.Builder(a).setMessage(msg).setPositiveButton("知道了", null).show() else run(a, rec, false, onDone)
+        if (msg != null) AlertDialog.Builder(a).setMessage(msg).setPositiveButton("知道了", null).show() else run(a, rec, null, onDone)
     }
 
     /** 正在轉的錄音；同一份不能同時轉兩次，會寫到同一個暫存檔。只在主執行緒用 */
     private val busy = HashSet<Long>()
 
-    private fun run(a: Activity, rec: Storage.Rec, offline: Boolean, onDone: () -> Unit) {
+    private fun run(a: Activity, rec: Storage.Rec, model: Asr.Model?, onDone: () -> Unit) {
         if (!busy.add(rec.id)) {
             Toast.makeText(a, "這通正在背景轉文字，轉好就會出現「逐字稿」", Toast.LENGTH_LONG).show()
             return
@@ -116,7 +110,7 @@ object Transcriber {
             setPadding(pad, pad / 2, pad, 0)
             addView(status); addView(bar); addView(time); addView(preview)
         }
-        val job = Job(a.applicationContext, rec, offline)
+        val job = Job(a.applicationContext, rec, model)
         val dlg = AlertDialog.Builder(a)
             .setTitle("轉成文字（實驗）")
             .setView(box)
@@ -164,7 +158,8 @@ object Transcriber {
      * 有些手機的辨識程式會中途停住不回應，所以每段都有時間限制：先放慢再試一次，還是不行就跳過。
      * 除了準備聲音和餵資料，其他都在主執行緒。
      */
-    private class Job(val c: Context, val rec: Storage.Rec, val offline: Boolean) {
+    private class Job(val c: Context, val rec: Storage.Rec, val model: Asr.Model?) {
+        private val offline = model != null
         private val main = Handler(Looper.getMainLooper())
         var onUpdate: () -> Unit = {}
         var onFinish: (String, String?) -> Unit = { _, _ -> }
@@ -282,8 +277,8 @@ object Transcriber {
         /** 離線模型：在背景一句一句轉，跟辨識程序要結果 */
         private fun runOffline() {
             if (parts.isEmpty()) { main.post { finish("這段錄音沒有聲音，沒辦法轉成文字。") }; return }
-            main.post { engine = "離線模型"; status = "載入模型…"; fraction = 0f }
-            val client = Asr.Client(c)
+            main.post { engine = model!!.name.substringBefore('（'); status = "載入模型…"; fraction = 0f }
+            val client = Asr.Client(c, model!!)
             try {
                 client.load()
                 main.post { speechBegan = System.currentTimeMillis() }

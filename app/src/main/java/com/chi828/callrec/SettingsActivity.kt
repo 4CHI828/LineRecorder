@@ -48,6 +48,7 @@ class SettingsActivity : BaseActivity() {
     private var updateState = ""
     private var downloadId = -1L
     private var checking = false
+    private val asrListener: () -> Unit = { refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,14 +68,14 @@ class SettingsActivity : BaseActivity() {
         super.onResume()
         FarVoice.onChange = { refresh() }
         FarVoice.connect()
-        Asr.onChange = { refresh() }
+        Asr.addListener(asrListener)
         refresh()
     }
 
     override fun onPause() {
         super.onPause()
         FarVoice.onChange = null
-        Asr.onChange = null
+        Asr.removeListener(asrListener)
     }
 
     @Deprecated("Deprecated in Java")
@@ -88,6 +89,7 @@ class SettingsActivity : BaseActivity() {
     // ───────────── 畫面 ─────────────
 
     private fun build() {
+        root.addView(foldAll())
         val rec = group("錄音")
         switchRow(rec, R.drawable.ic_chat, "自動錄 LINE 通話", null, { Prefs.enabled(this) }) { Prefs.setEnabled(this, it) }
         switchRow(rec, R.drawable.ic_apps, "也錄其他通話軟體", "WhatsApp、Messenger、Instagram、Telegram…", { Prefs.allVoip(this) }) { Prefs.setAllVoip(this, it) }
@@ -167,7 +169,7 @@ class SettingsActivity : BaseActivity() {
         }
         actionRow(tools, R.drawable.ic_tile, "加到下拉快速設定", "顯示待命狀態，點一下手動開始／停止錄音", { "" }) { addTile() }
         actionRow(tools, R.drawable.ic_widget, "加到桌面小工具", "顯示狀態、今天幾通、最近一通", { "" }) { addWidget() }
-        if (BuildConfig.OFFLINE_ASR) actionRow(tools, R.drawable.ic_transcribe, "離線語音模型", "轉成文字用，比手機內建的準，聲音不會傳出去", { Asr.text(this) }) { asrDialog() }
+        if (BuildConfig.OFFLINE_ASR) actionRow(tools, R.drawable.ic_transcribe, "離線語音模型", "選要下載和使用的模型，聲音不會傳出去", { Asr.text(this) }) { ModelDialog.show(this) }
         actionRow(tools, R.drawable.ic_edit, "常錯字更正", "轉成文字後自動換成對的字，例如人名、公司名",
             { val n = FixWords.list(this).size; if (n > 0) "$n 組" else "" }) {
             FixWords.edit(this, "以後轉成文字會自動更正。") { refresh(); FixWords.offerOld(this) }
@@ -198,13 +200,50 @@ class SettingsActivity : BaseActivity() {
         get() = Prefs.SOURCES.map { it.second.substringAfter('（', it.second).removeSuffix("）") }
 
     private fun group(title: String): LinearLayout {
-        root.addView(Ui.section(this, title))
         val card = Ui.card(this).apply {
             setPadding(dp(14), dp(2), dp(14), dp(2))
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
         }
+        val arrow = Ui.icon(this, R.drawable.ic_chevron, Ui.GREEN, 20)
+        // 整條都可以按：點一下收起來或打開
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+            setPadding(0, 0, dp(10), 0)
+            addView(Ui.section(this@SettingsActivity, title).apply { textSize = 15f; setPadding(dp(6), dp(10), 0, dp(6)) }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(arrow)
+            setOnClickListener {
+                val f = Prefs.folded(this@SettingsActivity)
+                Prefs.setFolded(this@SettingsActivity, if (title in f) f - title else f + title)
+                refresh()
+            }
+        }
+        groups += title
+        refreshers += {
+            val shut = title in Prefs.folded(this)
+            card.visibility = if (shut) View.GONE else View.VISIBLE
+            arrow.rotation = if (shut) 0f else 90f
+            head.contentDescription = "$title，${if (shut) "已收起，點一下打開" else "已打開，點一下收起"}"
+        }
+        root.addView(head)
         root.addView(card)
         return card
+    }
+
+    private val groups = ArrayList<String>()
+
+    private fun foldAll(): View = TextView(this).apply {
+        textSize = 13.5f
+        gravity = android.view.Gravity.END
+        setTextColor(Ui.GREEN)
+        setPadding(dp(12), dp(12), dp(10), dp(4))
+        refreshers += { text = if (Prefs.folded(this@SettingsActivity).containsAll(groups)) "全部打開" else "全部收起" }
+        setOnClickListener {
+            val all = Prefs.folded(this@SettingsActivity).containsAll(groups)
+            Prefs.setFolded(this@SettingsActivity, if (all) emptySet() else groups.toSet())
+            refresh()
+        }
     }
 
     private fun addToCard(card: LinearLayout, row: View) {
@@ -286,7 +325,11 @@ class SettingsActivity : BaseActivity() {
         }
         var dlg: AlertDialog? = null
         val cur = Prefs.palette(this)
+        fun head(t: String) = grid.addView(Ui.section(this, t), android.widget.GridLayout.LayoutParams().apply {
+            columnSpec = android.widget.GridLayout.spec(0, 4)
+        })
         Prefs.PALETTE_COLORS.forEachIndexed { i, (name, hex) ->
+            if (i == 0) head("標準") else if (i == Prefs.PALETTE_BRIGHT) head("亮色")
             val color = Ui.paletteColor(this, i)
             val cell = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -318,7 +361,7 @@ class SettingsActivity : BaseActivity() {
             }
             if (i == cur) {
                 dot.addView(android.widget.ImageView(this).apply {
-                    setImageDrawable(Ui.drawable(this@SettingsActivity, R.drawable.ic_check, android.graphics.Color.WHITE, 24))
+                    setImageDrawable(Ui.drawable(this@SettingsActivity, R.drawable.ic_check, Ui.on(color), 24))
                     scaleType = android.widget.ImageView.ScaleType.CENTER
                 }, android.widget.FrameLayout.LayoutParams(-1, -1))
             }
@@ -414,25 +457,11 @@ class SettingsActivity : BaseActivity() {
         AlertDialog.Builder(this).setTitle(if (full) "換成精簡版？" else "換成完整版？")
             .setMessage(
                 (if (full) "目前是完整版（約 14 MB）。\n\n精簡版約 2.6 MB，不含離線語音，「轉文字」只能用手機內建的辨識。已下載的語音模型會一起刪掉。"
-                else "目前是精簡版（約 2.6 MB）。\n\n完整版約 14 MB，「轉文字」可以用離線模型，比較準，聲音也不會傳出去。模型要另外下載約 160 MB。") +
+                else "目前是精簡版（約 2.6 MB）。\n\n完整版約 14 MB，「轉文字」可以用離線模型，比較準，聲音也不會傳出去。模型要另外下載，160 MB 起。") +
                     "\n\n錄音、設定、逐字稿都會留著。換過去之後，更新也會跟著那一版。"
             )
             .setPositiveButton("下載並安裝") { _, _ -> UpdateHub.switchEdition(this) }
             .setNegativeButton("取消", null).show()
-    }
-
-    private fun asrDialog() {
-        Asr.refresh(this)
-        val b = AlertDialog.Builder(this).setTitle("離線語音模型")
-        when (Asr.state) {
-            Asr.State.NONE -> { Asr.askDownload(this, null); return }
-            Asr.State.DOWNLOADING -> b.setMessage("下載中 ${Asr.percent}%。可以離開這個畫面，下載完會自動安裝。")
-                .setPositiveButton("知道了", null).setNeutralButton("取消下載") { _, _ -> Asr.cancel(this) }
-            Asr.State.INSTALLING -> b.setMessage("安裝中 ${Asr.percent}%，大約要一分鐘。").setPositiveButton("知道了", null)
-            Asr.State.READY -> b.setMessage("已下載，佔約 240 MB。播放錄音時按「轉文字」就會使用。\n\nSenseVoice（FunAudioLLM）＋ sherpa-onnx")
-                .setPositiveButton("知道了", null).setNeutralButton("刪除模型") { _, _ -> Asr.delete(this) }
-        }
-        b.show()
     }
 
     private fun openUrl(u: String) {

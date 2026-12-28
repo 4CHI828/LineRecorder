@@ -1,4 +1,4 @@
-# 通話錄音-奇奇828（v1.3.20）
+# 通話錄音-奇奇828（v1.3.21）
 
 > 舊名稱「LINE錄音-奇奇828」，v1.3.2 起改名。
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | 檔名 | `CallRecorder-chi828-v…apk` | `CallRecorder-lite-chi828-v…apk` |
 | 大小 | 約 14 MB | 約 2.6 MB |
-| 轉文字 | 離線模型（另外下載約 160 MB）或手機內建 | 只有手機內建 |
+| 轉文字 | 離線模型（另外下載，三種可選）或手機內建 | 只有手機內建 |
 | 錄音、Shizuku 等其他功能 | 相同 | 相同 |
 
 兩版是同一個 App，可以直接互相覆蓋安裝，錄音和設定都會留著；也可以在「設定 → 關於 → App 版本」切換。更新時會自動抓同一版。
@@ -86,7 +86,15 @@
 - **點句子**就從那裡播放，播到哪句會標出來；**長按句子**可以修改或刪除（v1.3.17）。
 - 逐字稿頁上方可以**搜尋**，▲▼ 跳到上一個、下一個。在錄音清單搜到的，打開逐字稿會直接跳到那一句。
 - **常錯字更正**（設定 → 工具）：一行一組「錯的字=對的字」，以後轉成文字會自動更正，也可以更正以前的。
-- **離線模型（建議，只有完整版有）**：第一次使用時下載約 160 MB（安裝後約 240 MB），之後完全離線，**聲音不會傳出去**。支援國語、粵語、英文、日文、韓文，不支援台語。可以在「設定 → 工具 → 離線語音模型」刪除。
+- **離線模型（建議，只有完整版有）**：下載後完全離線，**聲音不會傳出去**。都不支援台語。在「設定 → 工具 → 離線語音模型」選要下載哪個、用哪個，也可以刪除：
+
+  | 模型 | 下載／安裝後 | 特色 |
+  |---|---|---|
+  | SenseVoice（快速） | 163 MB／239 MB | 最快，平常用這個就夠 |
+  | Qwen3-ASR（高精準） | 878 MB／987 MB | 短句、含糊的話比較準，有標點，時間約 6 倍以上 |
+  | FireRedASR2（國語） | 838 MB／1.2 GB | 國語和中國各地口音，沒有標點，時間約 8 倍以上 |
+
+- 下載兩個以上時，逐字稿頁「更多 → 重新轉換」可以選用哪個模型再轉一次。
 - 沒下載模型時，可以用手機內建的語音辨識（Android 13 以上）；離線辨識不能用時會改用一般語音辨識，**聲音可能會傳到語音服務的伺服器**。
 - **標出誰在講話**（v1.3.13）：用耳機通話、而且 Shizuku 有錄到對方時，每句前面會標「我」或對方的名字。聽筒、擴音和以前的錄音沒有分開錄，不會標。
 - 逐字稿存在手機裡，也可以按「存成文字檔」另存到「Documents / 通話錄音」。
@@ -101,7 +109,7 @@
 - 自動清理：只保留最近 N 天，加星號的不刪。
 
 ### 其他
-- 桌面小工具、14 種配色、深色模式、右上角 A− / A+ 調整字體大小。
+- 桌面小工具、26 種配色（12 種亮色）、設定頁的大項目可以收起來、深色模式、右上角 A− / A+ 調整字體大小。
 - 設定備份／還原：設定、名單、星號、備註、標籤、書籤、逐字稿存成一個檔案，換機時匯入。手機上已經有的逐字稿不會被蓋掉。錄音檔要自己另外複製。
 - 有新版時，右上角會出現紅色「**更新**」，按一下直接下載安裝。
 
@@ -131,7 +139,7 @@
 | `FixWords.kt` | 常錯字更正 |
 | `TrashActivity.kt` | 回收桶 |
 | `Speakers.kt` | 分辨是自己還是對方在講話 |
-| `Asr.kt`、`AsrService.kt`、`Bzip2.kt`、`Hant.kt` | 離線語音模型：下載、辨識、簡體轉繁體 |
+| `Asr.kt`、`ModelDialog.kt`、`AsrService.kt`、`Bzip2.kt`、`Hant.kt` | 離線語音模型：下載、辨識、簡體轉繁體 |
 | `LineNotificationListener.kt`、`CallNames.kt` | 監聽通話通知、分辨對方名稱 |
 | `Support.kt` | 設定、運作紀錄、存檔、通知 |
 | `Player.kt`、`Media.kt` | 播放列、聲波、截取片段 |
@@ -148,5 +156,5 @@
 - [Shizuku-API](https://github.com/RikkaApps/Shizuku-API)
 - [scrcpy](https://github.com/Genymobile/scrcpy)（Apache License 2.0）：系統音訊擷取的做法
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)（Apache License 2.0）和 [ONNX Runtime](https://github.com/microsoft/onnxruntime)（MIT）：離線語音辨識引擎
-- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)：語音模型，由 App 從 sherpa-onnx 的官方發布頁下載，依其模型授權使用
+- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)、[Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)（Apache License 2.0）、[FireRedASR2](https://github.com/FireRedTeam/FireRedASR2S)（Apache License 2.0）：語音模型，由 App 從 sherpa-onnx 的官方發布頁下載，依其模型授權使用
 - [OpenCC](https://github.com/BYVoid/OpenCC)（Apache License 2.0）：簡體轉繁體字典
