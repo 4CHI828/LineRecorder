@@ -107,18 +107,32 @@ object Prefs {
     fun contactMode(c: Context) = sp(c).getInt("contactMode", 0)
     fun setContactMode(c: Context, v: Int) = sp(c).edit().putInt("contactMode", v).apply()
 
-    fun contactList(c: Context): List<String> =
-        (sp(c).getString("contacts", "") ?: "").lines().map { it.trim() }.filter { it.isNotEmpty() }
-    fun setContactList(c: Context, list: List<String>) =
-        sp(c).edit().putString("contacts", list.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")).apply()
+    /** 「只錄」和「不錄」各有一份名單 */
+    private fun contactKey(mode: Int) = if (mode == 2) "contactsSkip" else "contactsOnly"
+
+    /** v1.3.22 以前（和舊的備份檔）兩種共用一份，照當時的設定歸到其中一份 */
+    @Synchronized
+    fun splitContacts(c: Context) {
+        val old = sp(c).getString("contacts", null) ?: return
+        val e = sp(c).edit().remove("contacts")
+        if (old.isNotBlank()) e.putString(contactKey(contactMode(c)), old)
+        e.apply()
+    }
+
+    fun contactList(c: Context, mode: Int = contactMode(c)): List<String> {
+        splitContacts(c)
+        return (sp(c).getString(contactKey(mode), "") ?: "").lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    fun setContactList(c: Context, mode: Int, list: List<String>) =
+        sp(c).edit().putString(contactKey(mode), list.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")).apply()
 
     /** 依名單判斷要不要錄；還不知道名字時回傳 null */
     fun shouldRecord(c: Context, name: String?): Boolean? {
         val mode = contactMode(c)
         if (mode == 0) return true
         if (name.isNullOrBlank()) return null
-        val inList = contactList(c).any { name.equals(it, ignoreCase = true) || name.contains(it, ignoreCase = true) }
-        return if (mode == 1) inList else !inList
+        // 不錄：名字要一樣才算，免得漏錄名字相近的人。只錄：名字包含名單上的字也錄，寧可多錄
+        return if (mode == 1) CallNames.inList(contactList(c, 1), name, true) else !CallNames.inList(contactList(c, 2), name, false)
     }
 
     /** 外觀：0 跟隨系統、1 淺色、2 深色 */

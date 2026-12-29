@@ -133,6 +133,7 @@ class SettingsActivity : BaseActivity() {
         val who = group("對象與儲存")
         choiceRow(who, R.drawable.ic_users, "錄音對象", Prefs.CONTACT_MODES, { Prefs.contactMode(this).coerceIn(0, 2) }) {
             Prefs.setContactMode(this, it)
+            if (it != 0 && Prefs.contactList(this).isEmpty()) editContacts()
         }
         val listRow = actionRow(who, R.drawable.ic_block, "編輯名單", "名字跟通話通知上顯示的一樣，一行一個",
             { "${Prefs.contactList(this).size} 人" }) { editContacts() }
@@ -386,8 +387,9 @@ class SettingsActivity : BaseActivity() {
     }
 
     private fun editContacts() {
+        val mode = Prefs.contactMode(this)
         val et = EditText(this).apply {
-            setText(Prefs.contactList(this@SettingsActivity).joinToString("\n"))
+            setText(Prefs.contactList(this@SettingsActivity, mode).joinToString("\n"))
             hint = "一行一個名字"
             minLines = 5
         }
@@ -396,10 +398,10 @@ class SettingsActivity : BaseActivity() {
             addView(et, LinearLayout.LayoutParams(-1, -2))
         }
         AlertDialog.Builder(this)
-            .setTitle(if (Prefs.contactMode(this) == 1) "只錄這些人" else "這些人不錄")
+            .setTitle(if (mode == 1) "只錄這些人" else "這些人不錄")
             .setView(box)
             .setPositiveButton("儲存") { _, _ ->
-                Prefs.setContactList(this, et.text.toString().lines())
+                Prefs.setContactList(this, mode, et.text.toString().lines())
                 refresh()
             }
             .setNegativeButton("取消", null)

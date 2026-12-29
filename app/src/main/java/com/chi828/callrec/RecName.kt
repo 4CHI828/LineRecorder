@@ -31,6 +31,18 @@ object RecName {
         .sortedWith(compareByDescending<Map.Entry<String, List<Pair<String, Boolean>>>> { e -> e.value.any { it.second } }.thenByDescending { it.value.size })
         .map { it.key }
 
+    /** 換名字後的名字部分：片段、放大的標示要留著，不然會被當成完整的一通。太長時縮短名字，檔名才不會切掉時間 */
+    fun relabel(file: String, newName: String): String {
+        val old = label(file)
+        val at = listOf(old.indexOf("（片段"), old.indexOf("（放大）")).filter { it >= 0 }.minOrNull() ?: old.length
+        val head = old.substring(0, at)
+        // 沒有名字的片段：標示本來就在名字的位置
+        val mark = (if (head == "放大" || head.startsWith("片段 ")) "（$head）" else "") + old.substring(at)
+        val name = newName.substringBefore("（片段").substringBefore("（放大）").trim()
+        if (name.isEmpty()) return old
+        return name.take(minOf(40, 80 - prefix(file).length - 2 - 19 - mark.length).coerceAtLeast(1)) + mark
+    }
+
     /** 真正的對方名字，去掉片段、放大的標示；沒有名字回傳 null */
     fun person(file: String): String? {
         val n = label(file).substringBefore("（片段").substringBefore("（放大）").trim()

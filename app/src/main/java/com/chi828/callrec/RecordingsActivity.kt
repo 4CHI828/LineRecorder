@@ -625,7 +625,7 @@ class RecordingsActivity : BaseActivity() {
         }.start()
     }
 
-    private fun textDialog(title: String, init: String, hint: String, multi: Boolean, onOk: (String) -> Unit) {
+    private fun textDialog(title: String, init: String, hint: String, multi: Boolean, onCancel: () -> Unit = {}, onOk: (String) -> Unit) {
         val et = EditText(this).apply {
             setText(init)
             this.hint = hint
@@ -641,7 +641,8 @@ class RecordingsActivity : BaseActivity() {
             .setTitle(title)
             .setView(box)
             .setPositiveButton("儲存") { _, _ -> onOk(et.text.toString().trim()) }
-            .setNegativeButton("取消", null)
+            .setNegativeButton("取消") { _, _ -> onCancel() }
+            .setOnCancelListener { onCancel() }
             .show()
     }
 
@@ -653,9 +654,7 @@ class RecordingsActivity : BaseActivity() {
     }
 
     private fun renameDialog(rec: Storage.Rec) {
-        val caller = RecInfo.callerOf(rec.name)
-        val init = if (caller.endsWith(" 通話") || caller == RecorderAccessibilityService.MANUAL_LABEL) "" else caller
-        textDialog("對方名字", init, "輸入名字", false) { if (it.isNotEmpty()) setName(rec, it) }
+        textDialog("對方名字", RecName.person(rec.name) ?: "", "輸入名字", false) { if (it.isNotEmpty()) setName(rec, it) }
     }
 
     /** 補名字：從以前錄過的人裡面選，常通話的排前面；同一個通話軟體的優先 */
@@ -675,7 +674,7 @@ class RecordingsActivity : BaseActivity() {
         val base = rec.name.removeSuffix(".m4a")
         val prefix = base.substringBefore('_')
         val stamp = stampOf(rec)
-        val newName = Storage.safe(listOf(prefix, newCaller.take(40), stamp).joinToString("_")) + ".m4a"
+        val newName = Storage.safe(listOf(prefix, RecName.relabel(rec.name, newCaller), stamp).joinToString("_")) + ".m4a"
         try {
             Storage.rename(this, rec.uri, newName)
             reload()
@@ -695,16 +694,16 @@ class RecordingsActivity : BaseActivity() {
     }
 
     private fun excludeContact(name: String) {
-        val list = Prefs.contactList(this).toMutableList()
         if (Prefs.contactMode(this) == 1) {
-            list.removeAll { it.equals(name, ignoreCase = true) }
-            Prefs.setContactList(this, list)
-            Toast.makeText(this, "已從「只錄名單」移除「$name」", Toast.LENGTH_LONG).show()
+            val left = Prefs.contactList(this, 1).filterNot { CallNames.inList(listOf(it), name, false) }
+            Prefs.setContactList(this, 1, left)
+            val other = left.firstOrNull { CallNames.inList(listOf(it), name, true) }
+            Toast.makeText(this, if (other == null) "已從「只錄名單」移除「$name」" else "名單裡的「$other」也包含這個人，還是會錄。請到設定修改名單", Toast.LENGTH_LONG).show()
         } else {
-            if (list.none { it.equals(name, ignoreCase = true) }) list += name
-            Prefs.setContactList(this, list)
+            val list = Prefs.contactList(this, 2)
+            if (!CallNames.inList(list, name, false)) Prefs.setContactList(this, 2, list + name)
             Prefs.setContactMode(this, 2)
-            Toast.makeText(this, "以後不會錄「$name」（可在主畫面的名單設定修改）", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "以後不會錄「$name」（可到設定 → 對象與儲存修改）", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -850,12 +849,14 @@ class RecordingsActivity : BaseActivity() {
 
     // ───────────── 標籤 ─────────────
 
-    private fun tagDialog(recs: List<Storage.Rec>) {
+    /** pending：剛才勾選、還沒按確定的（去新增標籤再回來時用） */
+    private fun tagDialog(recs: List<Storage.Rec>, pending: Map<String, Boolean> = emptyMap()) {
         if (recs.isEmpty()) return
-        val tags = Prefs.tagList(this)
+        // 已經從「管理標籤」刪掉、但錄音上還有的也要列出來，才拿得掉
+        val tags = (Prefs.tagList(this) + recs.flatMap { Meta.tags(this, it.id) }).distinct()
         val initial = BooleanArray(tags.size) { i -> recs.all { tags[i] in Meta.tags(this, it.id) } }
-        val now = initial.copyOf()
-        val touched = BooleanArray(tags.size)
+        val now = BooleanArray(tags.size) { i -> pending[tags[i]] ?: initial[i] }
+        val touched = BooleanArray(tags.size) { i -> tags[i] in pending }
         AlertDialog.Builder(this)
             .setTitle(if (recs.size == 1) "標籤" else "幫 ${recs.size} 通加標籤")
             .setMultiChoiceItems(tags.toTypedArray(), now) { _, which, checked -> now[which] = checked; touched[which] = true }
@@ -872,11 +873,10 @@ class RecordingsActivity : BaseActivity() {
                 rebuildRows()
             }
             .setNeutralButton("新增標籤") { _, _ ->
-                textDialog("新增標籤", "", "例如：客戶、家人", false) { name ->
-                    if (name.isNotBlank()) {
-                        Prefs.setTagList(this, Prefs.tagList(this) + name.replace("\n", " ").trim())
-                        tagDialog(recs)
-                    }
+                val kept = tags.indices.filter { touched[it] }.associate { tags[it] to now[it] }
+                textDialog("新增標籤", "", "例如：客戶、家人", false, onCancel = { tagDialog(recs, kept) }) { name ->
+                    if (name.isNotBlank()) Prefs.setTagList(this, Prefs.tagList(this) + name.replace("\n", " ").trim())
+                    tagDialog(recs, kept)
                 }
             }
             .setNegativeButton("取消", null)

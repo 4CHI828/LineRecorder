@@ -44,6 +44,20 @@ object CallNames {
         return low !in WHOLE && PARTS.none { low.contains(it) }
     }
 
+    /** 比對名單用：只留文字和數字，表情符號、空格、大小寫不同也算同一個人；全是符號的名字就照原樣比 */
+    private fun key(s: String): String {
+        val t = clean(s).lowercase()
+        val k = StringBuilder()
+        t.codePoints().forEach { if (Character.isLetterOrDigit(it)) k.appendCodePoint(it) }
+        return k.ifEmpty { t }.toString()
+    }
+
+    /** 名單裡有沒有這個人。partial = true 時名字裡包含名單上的字也算 */
+    fun inList(list: List<String>, name: String, partial: Boolean): Boolean {
+        val n = key(name)
+        return list.any { val k = key(it); k.isNotEmpty() && (n == k || (partial && n.contains(k))) }
+    }
+
     private val OVER = listOf("未接", "missed", "已取消", "已結束", "已结束", "通話結束", "通话结束", "call ended", "無人接聽", "无人接听", "沒有接聽")
 
     /** 「未接來電」「通話已結束」這種通知：不是正在進行的通話，留在通知欄會害下一通套錯名字 */

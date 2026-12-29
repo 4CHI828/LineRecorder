@@ -12,6 +12,7 @@ object Backup {
 
     /** 要在背景執行緒呼叫 */
     fun export(c: Context): String {
+        Prefs.splitContacts(c)
         val root = JSONObject()
         root.put("app", "通話錄音-奇奇828")
         root.put("version", BuildConfig.VERSION_NAME)
@@ -64,6 +65,7 @@ object Backup {
         var nSettings = 0
         val st = root.optJSONObject("settings")
         if (st != null) {
+            Prefs.splitContacts(c)      // 手機上的先分好，才不會跟備份檔裡的混在一起
             val ed = c.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
             for (k in st.keys()) {
                 val o = st.optJSONObject(k) ?: continue
@@ -78,6 +80,7 @@ object Backup {
                 nSettings++
             }
             ed.apply()
+            Prefs.splitContacts(c)
         }
 
         var nMeta = 0
