@@ -222,3 +222,6 @@ object Ui {
         layoutParams = LinearLayout.LayoutParams(-1, 1).apply { marginStart = dp(c, 36) }
     }
 }
+
+/** 文字有變才更新：設同樣的字也會讓整個畫面重排一次 */
+internal fun android.widget.TextView.put(s: String) { if (text.toString() != s) text = s }

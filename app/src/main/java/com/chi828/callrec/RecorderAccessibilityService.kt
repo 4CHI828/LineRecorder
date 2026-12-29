@@ -134,7 +134,21 @@ class RecorderAccessibilityService : AccessibilityService() {
     private val watchdog = object : Runnable {
         override fun run() {
             evaluate("輪詢")
-            h.postDelayed(this, 1500)
+            // 沒有通話時，開始通話會由系統通知（下面的 playbackCallback、上面的 modeListener），輪詢只是備用，可以慢一點省電
+            h.postDelayed(this, if (idle && playbackWatch) 3000 else 1500)
+        }
+    }
+
+    private var idle = false                      // 上次檢查時沒有任何通話
+    private var playbackWatch = false             // 系統會主動通知播放狀態
+    private var lastCommCheck = 0L
+
+    /** 有 App 開始播放通話聲音時，系統馬上通知；其他聲音（音樂、遊戲）不理會 */
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>?) {
+            val voice = configs?.any { it.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION } == true
+            // 只管開始。結束照舊由輪詢判斷：聲音中途斷一下不能當成掛斷
+            if (voice && !wasComm) evaluate("通話聲音開始")
         }
     }
 
@@ -148,6 +162,12 @@ class RecorderAccessibilityService : AccessibilityService() {
             am.addOnModeChangedListener(mainExecutor, modeListener)
         } catch (e: Exception) {
             RecLog.i(this, "⚠ 無法註冊音訊模式監聽：${e.message}")
+        }
+        if (!playbackWatch) try {
+            am.registerAudioPlaybackCallback(playbackCallback, h)
+            playbackWatch = true
+        } catch (e: Exception) {
+            RecLog.d(this, "無法註冊播放監聽，改用輪詢：${e.message}")
         }
         CallState.listener = { h.post { evaluate("通話通知") } }
         h.removeCallbacks(watchdog)
@@ -203,6 +223,8 @@ class RecorderAccessibilityService : AccessibilityService() {
         h.removeCallbacksAndMessages(null)
         if (::am.isInitialized) {
             try { am.removeOnModeChangedListener(modeListener) } catch (_: Exception) {}
+            try { am.unregisterAudioPlaybackCallback(playbackCallback) } catch (_: Exception) {}
+            playbackWatch = false
         }
         CallState.listener = null
         instance = null
@@ -219,6 +241,9 @@ class RecorderAccessibilityService : AccessibilityService() {
         if (CallState.screenCaller != null && CallState.screenCallerPkg == pkg) return
         val now = System.currentTimeMillis()
         if (now - lastScreenScan < 1500) return
+        // 平常用 LINE 時畫面一直在變，沒有通話就最多每秒問系統一次
+        if (!wasComm && now - lastCommCheck < 1000) return
+        lastCommCheck = now
         if (!isComm()) return
         lastScreenScan = now
         val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return
@@ -296,7 +321,8 @@ class RecorderAccessibilityService : AccessibilityService() {
 
     private fun evaluate(why: String) {
         if (!::am.isInitialized || FarVoice.testing) return      // 測試音不是通話
-        if (!Prefs.enabled(this)) {
+        idle = !Prefs.enabled(this)
+        if (idle) {
             if (session != null && !isManual) stopRecording("已關閉自動錄音")
             return
         }
@@ -319,7 +345,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         // 正在錄：看通話結束了沒（手動錄音不會自動停）
         if (session != null) {
             if (isManual) return
-            if (stillInCall(currentApp)) {
+            if (if (currentApp == CallState.PHONE) isCell() else commNow) {
                 notCommSince = 0L
             } else if (notCommSince == 0L) {
                 notCommSince = now
@@ -330,10 +356,12 @@ class RecorderAccessibilityService : AccessibilityService() {
         }
         if (startPending) return
 
-        val cell = Prefs.recordPhone(this) && isCell()
-        val voip = !cell && isComm()
+        val cellNow = isCell()
+        val cell = Prefs.recordPhone(this) && cellNow
+        val voip = !cell && commNow
         if (!cell && !voip) {
-            if (!isCell()) CallState.dropOldPhone()
+            idle = !cellNow
+            if (!cellNow) CallState.dropOldPhone()
             contactSkipLogged = false
             cancelledThisCall = false
             return
@@ -596,7 +624,7 @@ class RecorderAccessibilityService : AccessibilityService() {
                 RecLog.i(this@RecorderAccessibilityService, "⚠ 錄音檢查出錯：${e.javaClass.simpleName} ${e.message ?: ""}")
             }
             if (session == null) return
-            overlay?.text = "● 錄音中 ${fmtDur(position())}"
+            overlay?.put("● 錄音中 ${fmtDur(position())}")
             h.postDelayed(this, 250)
         }
     }

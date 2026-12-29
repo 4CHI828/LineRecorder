@@ -141,13 +141,17 @@ open class BaseActivity : Activity() {
 
     protected fun dp(v: Int) = Ui.dp(this, v)
 
-    private val updateListener: () -> Unit = { if (!isFinishing && !isDestroyed) invalidateOptionsMenu() }
+    private val updateListener: () -> Unit = { if (!isFinishing && !isDestroyed) { invalidateOptionsMenu(); onUpdateState() } }
+
+    /** 有沒有新版、下載進度有變動時呼叫 */
+    protected open fun onUpdateState() {}
 
     override fun onResume() {
         super.onResume()
         UpdateHub.addListener(updateListener)
         UpdateHub.check(this)
         invalidateOptionsMenu()
+        onUpdateState()
     }
 
     override fun onPause() {

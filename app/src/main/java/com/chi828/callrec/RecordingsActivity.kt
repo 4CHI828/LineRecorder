@@ -64,6 +64,7 @@ class RecordingsActivity : BaseActivity() {
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.TAIWAN)
     private val dayFmt = SimpleDateFormat("M月d日（E）", Locale.TAIWAN)
     private var lastPlayKey = ""
+    private val searchNow = Runnable { rebuildRows(chipsToo = false) }
     private val playerListener: () -> Unit = {
         val key = "${PlayerHub.rec?.uri}|${PlayerHub.isPlaying}"
         if (key != lastPlayKey && ::listView.isInitialized) {
@@ -116,7 +117,11 @@ class RecordingsActivity : BaseActivity() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) = rebuildRows()
+                override fun afterTextChanged(s: Editable?) {
+                    // 停下來才搜尋，連續打字時不會卡
+                    removeCallbacks(searchNow)
+                    postDelayed(searchNow, 200)
+                }
             })
         }
         top.addView(search)
@@ -427,9 +432,9 @@ class RecordingsActivity : BaseActivity() {
         }.start()
     }
 
-    private fun rebuildRows() {
-        if (!::chips.isInitialized) return
-        rebuildChips()
+    private fun rebuildRows(chipsToo: Boolean = true) {
+        if (!::chips.isInitialized || !::header.isInitialized) return
+        if (chipsToo) rebuildChips()
         val q = search.text?.toString()?.trim().orEmpty()
         val filtered = all.filter {
             val sel = selectedApp

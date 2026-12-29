@@ -47,7 +47,6 @@ class MainActivity : BaseActivity() {
     private val h = Handler(Looper.getMainLooper())
     private var lastState = -1
     private var lastSaved = 0
-    private var latest: Updater.Release? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -69,13 +68,13 @@ class MainActivity : BaseActivity() {
         setPage(ScrollView(this).apply { addView(root) })
         build()
         WatchdogJob.schedule(this)
-        checkUpdate()
         if (!Prefs.setupDone(this)) startActivity(Intent(this, SetupActivity::class.java))
     }
 
     override fun onResume() {
         super.onResume()
         lastState = -1
+        lastSaved = Vault.saved
         refreshStats()
         refreshSetup()
         FarVoice.onChange = { refreshFar() }
@@ -88,6 +87,7 @@ class MainActivity : BaseActivity() {
     override fun onPause() {
         super.onPause()
         h.removeCallbacks(ticker)
+        pulse?.cancel()                 // 離開畫面後不用再閃
         FarVoice.onChange = null
         PlayerHub.removeListener(playerListener)
     }
@@ -248,6 +248,7 @@ class MainActivity : BaseActivity() {
             else -> 3
         }
         if (state != lastState) {
+            val back = lastState != -1      // 剛打開畫面時已經讀過了
             lastState = state
             val (color, icon) = when (state) {
                 0 -> Ui.GRAY to R.drawable.ic_pause_circle
@@ -273,23 +274,23 @@ class MainActivity : BaseActivity() {
             } else {
                 levelHistory.clear()
             }
-            if (state == 3) refreshStats()
+            if (state == 3 && back) refreshStats()
         }
         if (Vault.saved != lastSaved) { lastSaved = Vault.saved; refreshStats() }   // 掛斷後要幾秒才存好
         when (state) {
-            0 -> { statusTitle.text = "已暫停"; statusSub.text = "自動錄音已關閉，到「設定」打開" }
-            1 -> { statusTitle.text = "錄音服務沒有執行"; statusSub.text = "點這裡重新設定" }
+            0 -> { statusTitle.put("已暫停"); statusSub.put("自動錄音已關閉，到「設定」打開") }
+            1 -> { statusTitle.put("錄音服務沒有執行"); statusSub.put("點這裡重新設定") }
             2 -> {
-                statusTitle.text = "正在錄音  ${fmtDur(RecorderAccessibilityService.elapsedMs)}"
+                statusTitle.put("正在錄音  ${fmtDur(RecorderAccessibilityService.elapsedMs)}")
                 val route = RecorderAccessibilityService.route
-                statusSub.text = (RecorderAccessibilityService.currentWho ?: "") + if (route.isNotEmpty()) " · $route" else ""
+                statusSub.put((RecorderAccessibilityService.currentWho ?: "") + if (route.isNotEmpty()) " · $route" else "")
                 pushLevel(RecorderAccessibilityService.level)
             }
             else -> {
-                statusTitle.text = "待命中"
+                statusTitle.put("待命中")
                 val what = mutableListOf(if (Prefs.allVoip(this)) "LINE 和其他通話軟體" else "LINE")
                 if (Prefs.recordPhone(this)) what += "普通電話"
-                statusSub.text = "${what.joinToString("、")}通話時會自動錄音"
+                statusSub.put("${what.joinToString("、")}通話時會自動錄音")
             }
         }
     }
@@ -421,17 +422,9 @@ class MainActivity : BaseActivity() {
         startActivity(open ?: Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_FAR, true))
     }
 
-    private fun checkUpdate() {
-        Thread {
-            val rel = try { Updater.fetchLatest() } catch (_: Exception) { null }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                if (rel != null && Updater.isNewer(rel.version, BuildConfig.VERSION_NAME)) {
-                    latest = rel
-                    updateText.text = "有新版 v${rel.version}，點這裡更新"
-                    updateCard.visibility = View.VISIBLE
-                }
-            }
-        }.start()
+    override fun onUpdateState() {
+        val rel = UpdateHub.latest
+        updateCard.visibility = if (rel != null) View.VISIBLE else View.GONE
+        if (rel != null) updateText.put("有新版 v${rel.version}，點這裡更新")
     }
 }

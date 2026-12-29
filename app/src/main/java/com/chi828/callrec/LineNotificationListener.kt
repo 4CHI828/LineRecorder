@@ -84,13 +84,15 @@ class LineNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
-        if (CallState.APPS.containsKey(pkg)) scan()
-        else if (pkg in CallState.PHONE_PKGS) phoneNote(sbn)
+        if (CallState.APPS.containsKey(pkg)) {
+            // 一般訊息、又沒有通話時不用查：向系統要全部通知很花時間
+            if (CallState.callNotifPkg != null || CallState.isCallNotification(sbn.notification)) scan()
+        } else if (pkg in CallState.PHONE_PKGS) phoneNote(sbn)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
-        if (CallState.APPS.containsKey(pkg)) scan()
+        if (CallState.APPS.containsKey(pkg)) { if (CallState.callNotifPkg != null) scan() }
         else if (pkg in CallState.PHONE_PKGS) {
             h.removeCallbacks(phoneGone)
             h.postDelayed(phoneGone, 3000)

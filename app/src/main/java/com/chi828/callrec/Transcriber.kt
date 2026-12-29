@@ -30,11 +30,20 @@ object Transcriber {
 
     fun get(c: Context, id: Long): String? = fileOf(c, id).takeIf { it.exists() }?.readText()
 
+    private class Cached(val time: Long, val len: Long, val text: String)
+    private val cache = java.util.concurrent.ConcurrentHashMap<Long, Cached>()
+
+    /** 全部的逐字稿；檔案沒變就不重讀 */
     fun all(c: Context): Map<Long, String> {
         val out = HashMap<Long, String>()
         dir(c).listFiles()?.forEach { f ->
-            f.nameWithoutExtension.toLongOrNull()?.let { id -> try { out[id] = f.readText() } catch (_: Exception) {} }
+            val id = f.nameWithoutExtension.toLongOrNull() ?: return@forEach
+            val time = f.lastModified()
+            val len = f.length()
+            val old = cache[id]?.takeIf { it.time == time && it.len == len }
+            try { out[id] = (old ?: Cached(time, len, f.readText()).also { cache[id] = it }).text } catch (_: Exception) {}
         }
+        cache.keys.retainAll(out.keys)
         return out
     }
 

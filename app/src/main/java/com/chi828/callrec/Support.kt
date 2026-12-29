@@ -419,10 +419,20 @@ object RecLog {
         return Entry("", 'I', line)
     }
 
-    /** 今天的警告與錯誤數量 */
+    private var problemsKey = ""
+    private var problems = 0
+
+    /** 今天的警告與錯誤數量；紀錄沒變就用上次算好的 */
+    @Synchronized
     fun todayProblems(c: Context): Int {
         val today = SimpleDateFormat("MM-dd", Locale.TAIWAN).format(Date())
-        return entries(c).count { it.time.startsWith(today) && (it.level == 'W' || it.level == 'E') }
+        val f = file(c)
+        val key = "$today|${f.length()}|${f.lastModified()}"
+        if (key != problemsKey) {
+            problems = read(c).lineSequence().filter { it.startsWith(today) }.map { parse(it) }.count { it.level == 'W' || it.level == 'E' }
+            problemsKey = key
+        }
+        return problems
     }
 
     @Synchronized
@@ -680,9 +690,12 @@ object Storage {
         return n
     }
 
+    private val durations = java.util.concurrent.ConcurrentHashMap<Long, Pair<Long, Long>>()   // 編號 → (檔案大小, 長度)
+
     /** 補上還沒有長度資料的錄音長度（要在背景執行緒呼叫） */
     fun withDurations(c: Context, list: List<Rec>): List<Rec> = list.map { rec ->
-        if (rec.durationMs > 0) rec else {
+        val known = durations[rec.id]?.takeIf { it.first == rec.size }?.second
+        if (rec.durationMs > 0) rec else if (known != null) rec.copy(durationMs = known) else {
             val mmr = android.media.MediaMetadataRetriever()
             val d = try {
                 mmr.setDataSource(c, rec.uri)
@@ -692,6 +705,7 @@ object Storage {
             } finally {
                 try { mmr.release() } catch (_: Exception) {}
             }
+            if (d > 0) durations[rec.id] = rec.size to d
             rec.copy(durationMs = d)
         }
     }
