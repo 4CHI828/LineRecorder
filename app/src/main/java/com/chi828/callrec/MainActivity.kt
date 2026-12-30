@@ -55,7 +55,11 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    private val playerListener: () -> Unit = { refreshRecentPlaying() }
+    private var lastPlayKey = ""
+    private val playerListener: () -> Unit = {
+        val key = "${PlayerHub.rec?.uri}|${PlayerHub.isPlaying}"
+        if (key != lastPlayKey) { lastPlayKey = key; refreshRecentPlaying() }
+    }
     private var recent: List<Storage.Rec> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,6 +85,7 @@ class MainActivity : BaseActivity() {
         FarVoice.connect()
         refreshFar()
         h.post(ticker)
+        lastPlayKey = ""
         PlayerHub.addListener(playerListener)
     }
 

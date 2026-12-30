@@ -18,8 +18,8 @@ object Media {
         val durationMs: Long get() = if (times.isEmpty()) 0 else times.last()
     }
 
-    /** 解碼整個檔案量每一小段的音量。要在背景執行緒呼叫 */
-    fun levels(c: Context, uri: Uri): Levels? {
+    /** 解碼整個檔案量每一小段的音量；cancelled 回傳 true 就停止並回傳 null。要在背景執行緒呼叫 */
+    fun levels(c: Context, uri: Uri, cancelled: () -> Boolean = { false }): Levels? {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         val times = ArrayList<Long>()
@@ -42,18 +42,19 @@ object Media {
             var guard = 0
             while (!outputDone && guard < 2_000_000) {
                 guard++
-                if (!inputDone) {
-                    val ii = dec.dequeueInputBuffer(10_000)
-                    if (ii >= 0) {
-                        val ib = dec.getInputBuffer(ii)
-                        val size = if (ib != null) ex.readSampleData(ib, 0) else -1
-                        if (size < 0) {
-                            dec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            dec.queueInputBuffer(ii, 0, size, ex.sampleTime, 0)
-                            ex.advance()
-                        }
+                if (cancelled()) return null
+                // 有幾個空位就送幾段，不用送一段等一段
+                while (!inputDone) {
+                    val ii = dec.dequeueInputBuffer(0)
+                    if (ii < 0) break
+                    val ib = dec.getInputBuffer(ii)
+                    val size = if (ib != null) ex.readSampleData(ib, 0) else -1
+                    if (size < 0) {
+                        dec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        dec.queueInputBuffer(ii, 0, size, ex.sampleTime, 0)
+                        ex.advance()
                     }
                 }
                 val oi = dec.dequeueOutputBuffer(info, 10_000)

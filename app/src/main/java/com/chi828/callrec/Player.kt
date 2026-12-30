@@ -33,6 +33,13 @@ object PlayerHub {
     private var silent: List<Pair<Long, Long>> = emptyList()
     var marks: List<Long> = emptyList()
         private set
+    /** 每次播放或停止就加 1；背景分析看到變了就不用再算 */
+    @Volatile private var turn = 0
+    /** 最近分析過的 30 通（只在主執行緒用） */
+    private val analyzed = object : LinkedHashMap<String, Pair<FloatArray, List<Pair<Long, Long>>>>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Pair<FloatArray, List<Pair<Long, Long>>>>?) = size > 30
+    }
+    private var tickKey = ""
     private var enhancer: android.media.audiofx.AudioEffect? = null
     var skippedMs = 0L
         private set
@@ -81,17 +88,27 @@ object PlayerHub {
             stop()
             return
         }
-        // 背景分析：聲波圖＋靜音段落
-        Thread {
-            val lv = Media.levels(app, r.uri)
-            h.post {
-                if (rec?.uri == r.uri && lv != null) {
-                    wave = Media.waveBins(lv)
-                    silent = Media.silentRanges(lv)
-                    changed()
+        // 背景分析：聲波圖＋靜音段落。聽過的直接用上次的結果
+        val key = "${r.id}|${r.size}"
+        val known = analyzed[key]
+        if (known != null) {
+            wave = known.first
+            silent = known.second
+        } else {
+            val my = turn
+            Thread {
+                val lv = Media.levels(app, r.uri) { my != turn } ?: return@Thread
+                val res = Media.waveBins(lv) to Media.silentRanges(lv)
+                h.post {
+                    analyzed[key] = res
+                    if (my == turn) {
+                        wave = res.first
+                        silent = res.second
+                        changed()
+                    }
                 }
-            }
-        }.start()
+            }.start()
+        }
         h.removeCallbacks(tick)
         h.post(tick)
         changed()
@@ -104,6 +121,7 @@ object PlayerHub {
     }
 
     fun stop() {
+        turn++
         h.removeCallbacks(tick)
         try { enhancer?.release() } catch (_: Exception) {}
         enhancer = null
@@ -200,7 +218,9 @@ object PlayerHub {
                 }
             } catch (_: Exception) {
             }
-            changed()
+            // 暫停中什麼都沒變就不用重畫；逐字稿有變動時要更新按鈕
+            val now = "$isPlaying|$position|${Transcriber.version}"
+            if (now != tickKey) { tickKey = now; changed() }
             h.postDelayed(this, 250)
         }
     }
@@ -303,6 +323,7 @@ class PlayerBar(
     private val speedView = TextView(act)
     private val textBtn = TextView(act)
     private var textKey = ""
+    private var shownIcon = 0
     private var skipBtn: TextView? = null
     private var boostBtn: TextView? = null
     private var marksRow: LinearLayout? = null
@@ -488,13 +509,12 @@ class PlayerBar(
         visibility = View.VISIBLE
         val pos = PlayerHub.position
         val dur = PlayerHub.duration
-        titleView.text = PlayerHub.title
+        titleView.put(PlayerHub.title)
         val skipped = if (PlayerHub.skippedMs >= 1000) "・已跳過 ${PlayerHub.skippedMs / 1000} 秒靜音" else ""
-        timeView.text = "${fmtDur(pos.toLong())} / ${fmtDur(dur.toLong())}$skipped"
-        playBtn.setImageDrawable(
-            Ui.drawable(act, if (PlayerHub.isPlaying) R.drawable.ic_pause else R.drawable.ic_play, Ui.GREEN, 30)
-        )
-        speedView.text = PlayerHub.speedLabel()
+        timeView.put("${fmtDur(pos.toLong())} / ${fmtDur(dur.toLong())}$skipped")
+        val icon = if (PlayerHub.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+        if (icon != shownIcon) { shownIcon = icon; playBtn.setImageDrawable(Ui.drawable(act, icon, Ui.GREEN, 30)) }
+        speedView.put(PlayerHub.speedLabel())
         val id = PlayerHub.rec?.id
         val key = "$id|${Transcriber.version}"
         if (id != null && key != textKey) {
@@ -505,19 +525,19 @@ class PlayerBar(
             textBtn.background = Ui.rounded(act, if (has) Ui.FILL else Ui.tint(act), 14)
             textBtn.setCompoundDrawablesRelative(Ui.drawable(act, R.drawable.ic_transcribe, if (has) Ui.on(Ui.FILL) else Ui.GREEN, 15), null, null, null)
         }
-        wave.bins = PlayerHub.wave
+        if (wave.bins !== PlayerHub.wave) wave.bins = PlayerHub.wave
         wave.progress = if (dur > 0) pos.toFloat() / dur else 0f
         val markFracs = if (dur > 0) PlayerHub.marks.map { (it.toFloat() / dur).coerceIn(0f, 1f) }.toFloatArray() else FloatArray(0)
         if (!markFracs.contentEquals(wave.marks)) wave.marks = markFracs
         boostBtn?.let {
             val on = Prefs.boost(act)
-            it.text = if (on) "放大：開" else "放大：關"
+            it.put(if (on) "放大：開" else "放大：關")
             it.setTextColor(if (on) Ui.GREEN else Ui.muted(act))
         }
         renderMarks()
         skipBtn?.let {
             val on = Prefs.skipSilence(act)
-            it.text = if (on) "跳靜音：開" else "跳靜音：關"
+            it.put(if (on) "跳靜音：開" else "跳靜音：關")
             it.setTextColor(if (on) Ui.GREEN else Ui.muted(act))
         }
     }

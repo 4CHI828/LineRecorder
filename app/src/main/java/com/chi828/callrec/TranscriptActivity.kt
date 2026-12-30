@@ -14,6 +14,9 @@ import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.text.SimpleDateFormat
@@ -24,6 +27,7 @@ import java.util.Locale
 class TranscriptActivity : BaseActivity() {
 
     companion object {
+        private const val TIP = "點句子從那裡播放・長按修改內容或說話的人"
         fun open(a: Activity, r: Storage.Rec, find: String = "") = a.startActivity(
             Intent(a, TranscriptActivity::class.java)
                 .putExtra("id", r.id).putExtra("uri", r.uri.toString()).putExtra("name", r.name)
@@ -43,6 +47,12 @@ class TranscriptActivity : BaseActivity() {
     private lateinit var count: TextView
     private var hits: List<Int> = emptyList()    // 搜尋到的是哪幾行
     private var hit = 0                          // 現在看第幾個
+    private lateinit var tip: TextView
+    private lateinit var markDone: View
+    private var marking = false                  // 正在標說話的人：點句子不會播放
+    /** 對方要顯示的名字 */
+    private val other get() = RecName.person(rec.name) ?: TranscriptText.OTHER
+    private val others get() = TranscriptText.others(lines, RecName.person(rec.name))
     private val who get() = RecInfo.callerOf(rec.name)
     private val playerListener: () -> Unit = { highlight() }
 
@@ -103,14 +113,18 @@ class TranscriptActivity : BaseActivity() {
         add(Ui.button(this, "更多") { more() })
         root.addView(bar)
         root.addView(searchRow())
-        root.addView(Ui.note(this, "點句子從那裡播放・長按修改").apply { setPadding(dp(16), dp(8), dp(16), dp(2)) })
+        tip = Ui.note(this, TIP).apply { setPadding(dp(16), dp(8), dp(16), dp(2)) }
+        root.addView(tip)
+        markDone = Ui.button(this, "標好了") { setMarking(false) }
+        root.addView(markDone, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(15); marginEnd = dp(15) })
+        markDone.visibility = View.GONE
         listView = ListView(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
             divider = null
             setPadding(dp(8), 0, dp(8), dp(8))
             clipToPadding = false
             adapter = this@TranscriptActivity.adapter
-            setOnItemClickListener { _, _, i, _ -> playFrom(i) }
+            setOnItemClickListener { _, _, i, _ -> if (marking) cycleWho(i) else playFrom(i) }
             setOnItemLongClickListener { _, _, i, _ -> edit(i); true }
         }
         root.addView(listView)
@@ -223,15 +237,31 @@ class TranscriptActivity : BaseActivity() {
     private fun edit(i: Int) {
         val l = lines.getOrNull(i) ?: return
         if (l.stamp == null) return
-        val et = EditText(this).apply { setText(l.text); setSelection(text.length); minLines = 2 }
+        val known = others
+        val et = EditText(this).apply { setText(TranscriptText.words(l, known)); setSelection(text.length); minLines = 2 }
+        val sides = listOf(Speakers.ME to "我", Speakers.OTHER to other, Speakers.NONE to "不標")
+        val pick = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val now = TranscriptText.who(l, known)
+        sides.forEachIndexed { k, (side, label) ->
+            pick.addView(RadioButton(this).apply { id = k + 1; text = label; textSize = 15f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(150) },
+                RadioGroup.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
+            if (side == now) pick.check(k + 1)
+        }
         val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
+            addView(Ui.note(this@TranscriptActivity, "說話的人"))
+            addView(pick)
             addView(et, LinearLayout.LayoutParams(-1, -2))
         }
         AlertDialog.Builder(this).setTitle("修改 ${l.stamp}").setView(box)
             .setPositiveButton("儲存") { _, _ ->
                 if (et.text.isBlank()) toast("沒有內容，沒有修改。要刪掉請按「刪除這句」")
-                else update(TranscriptText.edit(lines, i, et.text.toString()))
+                else {
+                    val side = sides.getOrNull(pick.checkedRadioButtonId - 1)?.first ?: now
+                    // 先去掉標示再放內容，最後才標：內容裡自己打的「我：」也不會重複
+                    update(TranscriptText.mark(TranscriptText.edit(lines, i, et.text.toString()), i, side, known, other))
+                }
             }
             .setNegativeButton("取消", null)
             .setNeutralButton("刪除這句") { _, _ -> update(lines.filterIndexed { k, _ -> k != i }) }
@@ -252,32 +282,99 @@ class TranscriptActivity : BaseActivity() {
         toast("已複製")
     }
 
+    /** 標說話的人：點一下換成 我 → 對方 → 不標 */
+    private fun setMarking(on: Boolean) {
+        marking = on
+        markDone.visibility = if (on) View.VISIBLE else View.GONE
+        tip.text = if (on) "點句子換說話的人：我 → $other → 不標。改了會馬上存，標好按「標好了」。" else TIP
+    }
+
+    private fun cycleWho(i: Int) {
+        val l = lines.getOrNull(i) ?: return
+        if (l.stamp == null) return
+        val known = others
+        val next = when (TranscriptText.who(l, known)) { Speakers.ME -> Speakers.OTHER; Speakers.OTHER -> Speakers.NONE; else -> Speakers.ME }
+        update(TranscriptText.mark(lines, i, next, known, other))
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (marking) setMarking(false) else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
+    private fun swapAll() {
+        val new = TranscriptText.swap(lines, others, other)
+        if (new == lines) { toast("這份還沒有標說話的人，請先用「標說話的人」"); return }
+        update(new)
+        toast("已對調。再按一次可以換回來")
+    }
+
+    /** 把逐字稿和整理的說明一起交給 AI App */
+    private fun toAi() {
+        if (lines.none { it.stamp != null }) { toast("這份沒有內容可以整理"); return }
+        val pick = RadioGroup(this)
+        TranscriptText.AI_KINDS.forEachIndexed { k, s -> pick.addView(RadioButton(this).apply { id = k + 1; text = s; textSize = 16f; setPadding(dp(6), dp(6), 0, dp(6)) }) }
+        pick.check(1)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(pick)
+            addView(Ui.note(this@TranscriptActivity, "會把整份逐字稿和對方名字交給你選的 App（例如 Claude、ChatGPT、Gemini），錄音不會傳出去。"))
+        }
+        fun text() = TranscriptText.forAi(pick.checkedRadioButtonId - 1,
+            "通話對象：$who\n時間：" + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.TAIWAN).format(Date(rec.dateSec * 1000)), TranscriptText.format(lines))
+        AlertDialog.Builder(this).setTitle("整理重點").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("選 AI App") { _, _ ->
+                try {
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text()), "用哪個 AI 整理？"))
+                } catch (e: Exception) { toast("無法分享，逐字稿可能太長") }
+            }
+            .setNeutralButton("複製") { _, _ ->
+                try {
+                    (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("整理重點", text()))
+                    toast("已複製，貼到 AI 就可以")
+                } catch (e: Exception) { toast("無法複製，逐字稿可能太長") }
+            }
+            .setNegativeButton("取消", null).show()
+    }
+
     private fun more() {
-        val items = arrayOf("分享文字", "重新轉換", "刪除逐字稿", "常錯字更正")
-        AlertDialog.Builder(this).setItems(items) { _, w ->
-            when (w) {
-                0 -> startActivity(Intent.createChooser(
+        val items = listOf<Pair<String, () -> Unit>>(
+            "整理重點（傳給 AI）" to { toAi() },
+            "標說話的人" to { setMarking(true) },
+            "我和對方對調" to { swapAll() },
+            "分享文字" to {
+                startActivity(Intent.createChooser(
                     Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_SUBJECT, "逐字稿 · $who")
                         .putExtra(Intent.EXTRA_TEXT, TranscriptText.format(lines)), "分享逐字稿"))
-                1 -> AlertDialog.Builder(this).setMessage("重新轉換會蓋掉現在的逐字稿，包括你改過的字。")
-                    .setPositiveButton("重新轉換") { _, _ ->
-                        ModelDialog.pick(this, "用哪個模型？") { m ->
-                            if (PlayerHub.isPlaying) PlayerHub.toggle()
-                            Transcriber.start(this, rec, m) { load() }
-                        }
-                    }
-                    .setNegativeButton("取消", null).show()
-                3 -> FixWords.edit(this, "儲存後會更正這一份，以後轉成文字也會自動更正。") {
+            },
+            "重新轉換" to { again() },
+            "常錯字更正" to {
+                FixWords.edit(this, "儲存後會更正這一份，以後轉成文字也會自動更正。") {
                     val old = TranscriptText.format(lines)
                     val new = FixWords.apply(this, old)
                     if (new != old) { update(TranscriptText.parse(new)); toast("已更正這一份") } else toast("已儲存，這一份沒有需要更正的字")
                 }
-                2 -> AlertDialog.Builder(this).setMessage("確定刪除這份逐字稿？錄音會留著。")
+            },
+            "刪除逐字稿" to {
+                AlertDialog.Builder(this).setMessage("確定刪除這份逐字稿？錄音會留著。")
                     .setPositiveButton("刪除") { _, _ -> Transcriber.delete(this, rec.id); finish() }
                     .setNegativeButton("取消", null).show()
+            },
+        )
+        AlertDialog.Builder(this).setItems(items.map { it.first }.toTypedArray()) { _, w -> items[w].second() }.show()
+    }
+
+    private fun again() {
+        AlertDialog.Builder(this).setMessage("重新轉換會蓋掉現在的逐字稿，包括你改過的字和說話的人。")
+            .setPositiveButton("重新轉換") { _, _ ->
+                ModelDialog.pick(this, "用哪個模型？") { m ->
+                    if (PlayerHub.isPlaying) PlayerHub.toggle()
+                    Transcriber.start(this, rec, m) { load() }
+                }
             }
-        }.show()
+            .setNegativeButton("取消", null).show()
     }
 
     /** 另存成 .txt，檔名跟錄音一樣 */

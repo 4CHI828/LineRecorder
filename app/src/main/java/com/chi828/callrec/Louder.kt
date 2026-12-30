@@ -112,17 +112,17 @@ object Louder {
             var inputDone = false
             var pct = -1
             while (!cancelled()) {
-                if (!inputDone) {
-                    val ii = dec.dequeueInputBuffer(10_000)
-                    if (ii >= 0) {
-                        val n = ex.readSampleData(dec.getInputBuffer(ii)!!, 0)
-                        if (n < 0) {
-                            dec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            dec.queueInputBuffer(ii, 0, n, ex.sampleTime, 0)
-                            ex.advance()
-                        }
+                // 有幾個空位就送幾段，不用送一段等一段
+                while (!inputDone) {
+                    val ii = dec.dequeueInputBuffer(0)
+                    if (ii < 0) break
+                    val n = ex.readSampleData(dec.getInputBuffer(ii)!!, 0)
+                    if (n < 0) {
+                        dec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        dec.queueInputBuffer(ii, 0, n, ex.sampleTime, 0)
+                        ex.advance()
                     }
                 }
                 val oi = dec.dequeueOutputBuffer(info, 10_000)

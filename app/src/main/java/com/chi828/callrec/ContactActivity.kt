@@ -4,8 +4,11 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.ListView
 import android.widget.TextView
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -28,20 +31,36 @@ class ContactActivity : BaseActivity() {
     private val playerListener: () -> Unit = {
         // 播放中每 0.25 秒會通知一次；只有換一通或播放／暫停時才重畫，不然會點不到、捲不動
         val key = "${PlayerHub.rec?.uri}|${PlayerHub.isPlaying}"
-        if (key != lastPlayKey && !isFinishing) { lastPlayKey = key; renderList() }
+        if (key != lastPlayKey && !isFinishing) { lastPlayKey = key; adapter.notifyDataSetChanged() }
+    }
+
+    /** 只建立看得到的幾行，通話很多的人也不會卡 */
+    private val adapter = object : BaseAdapter() {
+        override fun getCount() = recs.size
+        override fun getItem(position: Int): Any = recs[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val box = convertView as? FrameLayout ?: FrameLayout(this@ContactActivity).apply { setPadding(0, dp(6), 0, 0) }
+            box.removeAllViews()
+            box.addView(row(recs[position]), FrameLayout.LayoutParams(-1, -2))
+            return box
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         name = intent?.getStringExtra(EXTRA_NAME).orEmpty()
         title = name
-        val scroll = ScrollView(this)
-        body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val list = ListView(this).apply {
+            divider = null
+            selector = android.graphics.drawable.ColorDrawable(0)
             setPadding(dp(14), dp(8), dp(14), dp(20))
+            clipToPadding = false
+            addHeaderView(body, null, false)
+            adapter = this@ContactActivity.adapter
         }
-        scroll.addView(body)
-        setPage(scroll, fullPlayer = true)
+        setPage(list, fullPlayer = true)
     }
 
     override fun onResume() {
@@ -71,6 +90,7 @@ class ContactActivity : BaseActivity() {
 
     private fun renderList() {
         body.removeAllViews()
+        adapter.notifyDataSetChanged()
 
         // 頭像＋名字
         val head = LinearLayout(this).apply {
@@ -119,7 +139,6 @@ class ContactActivity : BaseActivity() {
         body.addView(Ui.note(this, info).apply { setPadding(dp(4), dp(10), dp(4), dp(6)) })
 
         body.addView(Ui.section(this, "所有通話"))
-        for (r in recs) body.addView(row(r))
     }
 
     private fun row(r: Storage.Rec): View {
@@ -129,7 +148,6 @@ class ContactActivity : BaseActivity() {
             gravity = Gravity.CENTER_VERTICAL
             background = Ui.cardBg(this@ContactActivity)
             setPadding(dp(12), dp(10), dp(14), dp(10))
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
             setOnClickListener { PlayerHub.play(this@ContactActivity, r, "${RecInfo.callerOf(r.name)} · ${RecInfo.appOf(r.name)}") }
         }
         val icon = RecInfo.iconView(this, 36)
